@@ -718,7 +718,7 @@ function closeModal(){ document.getElementById('overlay').classList.remove('show
 /* ---- Leitor de código de barras (câmara) — usado em Produtos e em Vendas ---- */
 async function openBarcodeScanner(onDetect){
   if(!('BarcodeDetector' in window)){
-    toast('Leitor de código de barras não suportado neste navegador/dispositivo. Introduza o código manualmente.','bad');
+    toast('A leitura por câmara não é suportada neste navegador/dispositivo. Se estiver a usar um leitor de código de barras USB ou sem fios, não precisa deste botão — basta apontar e disparar o leitor em qualquer ponto desta página (ou escrever o código manualmente no campo).','bad');
     return;
   }
   openModal('Ler código de barras', `
@@ -753,6 +753,46 @@ function stopBarcodeScanner(){
   closeModal();
 }
 document.getElementById('overlay').addEventListener('click', e=>{ if(e.target.id==='overlay') closeModal(); });
+
+/* ---- Leitor de código de barras USB/sem fios (tipo "pistola", emulação de teclado) ----
+   Este tipo de leitor (ligado por cabo USB ou por um dongle sem fios) não precisa de
+   câmara nem de nenhuma API do navegador: ele escreve o código letra a letra, muito
+   mais depressa do que uma pessoa consegue digitar, e no final "carrega" em Enter
+   sozinho — exatamente como um teclado. Por isso funciona em qualquer PC e em
+   qualquer navegador, mesmo quando a leitura por câmara (BarcodeDetector) não é
+   suportada. Basta "ouvir" as teclas em vez de pedir acesso à câmara. */
+let _hwScanBuffer = '';
+let _hwScanLastTs = 0;
+document.addEventListener('keydown', function(e){
+  const now = Date.now();
+  const gap = now - _hwScanLastTs;
+  _hwScanLastTs = now;
+  if(gap > 60) _hwScanBuffer = ''; // uma pessoa a digitar é sempre bem mais lenta do que isto
+  const tag = (e.target && e.target.tagName || '').toLowerCase();
+  const isTyping = tag==='input' || tag==='textarea' || (e.target && e.target.isContentEditable);
+  if(e.key === 'Enter'){
+    const code = _hwScanBuffer;
+    _hwScanBuffer = '';
+    if(code.length>=4 && !isTyping) handleHardwareScan(code);
+    return;
+  }
+  if(e.key && e.key.length===1) _hwScanBuffer += e.key;
+});
+function handleHardwareScan(code){
+  if(!session) return; // ainda no ecrã de login
+  const overlayOpen = document.getElementById('overlay') && document.getElementById('overlay').classList.contains('show');
+  if(overlayOpen) return; // há um modal aberto — deixa o utilizador tratar o código manualmente (ex.: campo de código de barras)
+  const p = DB.products.find(pr=>pr.barcode===code);
+  if(currentPage==='vendas' && typeof vendaView!=='undefined' && vendaView==='nova'){
+    if(!p){ toast('Nenhum produto encontrado com o código '+code+'.','bad'); return; }
+    if(p.stock<=0){ toast('Produto "'+p.name+'" sem stock disponível.','bad'); return; }
+    addToCart('product', p.id);
+    toast('Produto adicionado pelo leitor: '+p.name);
+  } else if(currentPage==='produtos'){
+    if(p){ openProductModal(p.id); toast('Produto encontrado: '+p.name); }
+    else { openProductModal(null, code); toast('Código não associado a nenhum produto — preencha os dados para o criar.'); }
+  }
+}
 
 /* ---------- confirm ---------- */
 let _confirmCb = null;
@@ -1412,9 +1452,10 @@ function openProductModal(id, prefillBarcode){
     <div class="field"><label>Nome</label><input id="f-name" value="${p?p.name:''}"></div>
     <div class="field"><label>Código de barras (opcional)</label>
       <div style="display:flex;gap:8px;">
-        <input id="f-barcode" value="${barcodeVal}" placeholder="Ler ou escrever manualmente" style="flex:1;">
-        <button type="button" class="btn btn-sm" onclick="openBarcodeScanner(code=>openProductModal(${p?`'${p.id}'`:'null'}, code))">${ic('tag',13)} Ler</button>
+        <input id="f-barcode" value="${barcodeVal}" placeholder="Clique aqui e dispare o leitor, ou escreva manualmente" style="flex:1;">
+        <button type="button" class="btn btn-sm" onclick="openBarcodeScanner(code=>openProductModal(${p?`'${p.id}'`:'null'}, code))">${ic('tag',13)} Câmara</button>
       </div>
+      <p style="font-size:10.5px;color:var(--ink-soft);margin:4px 0 0;">Tem um leitor USB ou sem fios (tipo "pistola")? Clique no campo acima e dispare o leitor — o código aparece automaticamente. O botão "Câmara" é só para telemóvel/tablet sem leitor físico.</p>
     </div>
     <div class="field-row cols-2">
       <div class="field"><label>Categoria</label><select id="f-cat">${PRODUCT_CATS.map(c=>`<option ${p&&p.category===c?'selected':''}>${c}</option>`).join('')}</select></div>
@@ -1687,8 +1728,9 @@ RENDERERS.vendas = function(el){
         <div class="pill-tabs">
           <button class="pill-tab ${posTab==='servicos'?'active':''}" onclick="posTab='servicos';navigate('vendas')">Serviços</button>
           <button class="pill-tab ${posTab==='produtos'?'active':''}" onclick="posTab='produtos';navigate('vendas')">Produtos</button>
-          <button class="btn btn-sm" style="margin-left:auto;" onclick="scanToAddToCart()">${ic('tag',13)} Ler código de barras</button>
+          <button class="btn btn-sm" style="margin-left:auto;" onclick="scanToAddToCart()" title="Para telemóvel/tablet sem leitor físico">${ic('tag',13)} Câmara</button>
         </div>
+        <p style="font-size:10.5px;color:var(--ink-soft);margin:6px 0 0;">Tem um leitor de código de barras USB ou sem fios? Basta disparar o leitor aqui — o produto é adicionado ao carrinho automaticamente, sem precisar de clicar em nada.</p>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;">
           ${posTab==='servicos' ? DB.services.map(s=>`
             <div class="pos-item-card" onclick="addToCart('service','${s.id}')">

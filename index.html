@@ -573,6 +573,17 @@ const DB_KEY = 'rnw_erp_db_v1';
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7);}
 function today(){return new Date().toISOString().slice(0,10);}
 function addDays(dateStr, n){ const d=new Date(dateStr+'T00:00:00'); d.setDate(d.getDate()+n); return d.toISOString().slice(0,10); }
+function daysUntil(dateStr){ if(!dateStr) return null; const d1=new Date(today()+'T00:00:00'); const d2=new Date(dateStr+'T00:00:00'); return Math.round((d2-d1)/86400000); }
+function expiryTagHTML(dateStr){
+  if(!dateStr) return '—';
+  const days = daysUntil(dateStr);
+  if(days<0) return `<span class="tag tag-bad">${fmtDate(dateStr)} (vencido)</span>`;
+  if(days<=90) return `<span class="tag tag-bad">${fmtDate(dateStr)}</span>`;
+  return fmtDate(dateStr);
+}
+function expiringProducts(){
+  return DB.products.filter(p=>p.expiryDate && daysUntil(p.expiryDate)<=90).sort((a,b)=>a.expiryDate.localeCompare(b.expiryDate));
+}
 function nowTime(){return new Date().toTimeString().slice(0,5);}
 function fmt(n){
   n = Number(n||0);
@@ -670,7 +681,7 @@ function migrate(db){
   db.purchaseOrders = db.purchaseOrders || [];
   db.customerOrders.forEach(o=>{ if(o.depositMethod===undefined) o.depositMethod = null; if(o.depositDate===undefined) o.depositDate = null; });
   db.cashMovements = db.cashMovements || [];
-  db.products.forEach(p=>{ if(p.barcode===undefined) p.barcode = ''; });
+  db.products.forEach(p=>{ if(p.barcode===undefined) p.barcode = ''; if(p.expiryDate===undefined) p.expiryDate = ''; });
   db.sales.forEach(s=>{
     if(!s.payments){ s.payments = [{method:s.paymentMethod, amount:s.total}]; }
     if(s.depositApplied===undefined) s.depositApplied = 0;
@@ -896,12 +907,17 @@ function clientName(id){ const c=DB.clients.find(x=>x.id===id); return c? c.name
 function profName(id){ const p=DB.professionals.find(x=>x.id===id); return p? p.name : '—'; }
 /* Always use this instead of sale.paymentMethod directly — supports sales split across several methods. */
 function salePayments(sale){
-  if(sale.payments && sale.payments.length) return sale.payments;
+  // sale.payments explicitly [] means "nothing collected today" (e.g. an order fully
+  // covered by a deposit taken earlier) — that is a real, meaningful value and must
+  // NOT fall back to paymentMethod/total, or the sale's full amount would wrongly be
+  // counted again as cash collected in today's caixa.
+  if(sale.payments !== undefined) return sale.payments;
   return [{method:sale.paymentMethod, amount:sale.total}];
 }
 function saleMethodLabel(sale){
   const p = salePayments(sale);
-  if(p.length<=1) return p[0]? p[0].method : '—';
+  if(p.length===0) return sale.paymentMethod || '—';
+  if(p.length===1) return p[0].method;
   return 'Pagamento misto ('+p.map(x=>x.method).join(' + ')+')';
 }
 function serviceById(id){ return DB.services.find(x=>x.id===id); }
@@ -930,12 +946,14 @@ RENDERERS.dashboard = function(el){
   const ordersDue = canAccess('encomendas') ? DB.customerOrders
     .filter(o=> o.status!=='Entregue' && o.status!=='Cancelado' && o.expectedDate && o.expectedDate<=addDays(t,7))
     .sort((a,b)=>a.expectedDate.localeCompare(b.expectedDate)) : [];
+  const expiringSoon = showStock ? expiringProducts() : [];
 
   const kpis = [];
   if(admin) kpis.push(`<div class="kpi-card"><div class="label">Faturação de hoje</div><div class="value">${fmt(revenueToday)}</div><div class="sub">${salesToday.length} venda(s)</div></div>`);
   kpis.push(`<div class="kpi-card"><div class="label">Agendamentos hoje</div><div class="value">${apptsToday.length}</div><div class="sub">${apptsDone} concluído(s)</div></div>`);
   if(session && session.role!=='Esteticista') kpis.push(`<div class="kpi-card"><div class="label">Pacotes ativos</div><div class="value">${activePkgs}</div><div class="sub">sessões por utilizar</div></div>`);
   if(showStock) kpis.push(`<div class="kpi-card"><div class="label">Alertas de estoque</div><div class="value" style="color:${lowStock.length?'var(--bad)':'var(--ink)'}">${lowStock.length}</div><div class="sub">produto(s) em nível baixo</div></div>`);
+  if(showStock) kpis.push(`<div class="kpi-card"><div class="label">Validade a vencer</div><div class="value" style="color:${expiringSoon.length?'var(--bad)':'var(--ink)'}">${expiringSoon.length}</div><div class="sub">produto(s) a 3 meses ou vencido(s)</div></div>`);
 
   el.innerHTML = `
     <div class="grid-kpi">${kpis.join('')}</div>
@@ -988,10 +1006,24 @@ RENDERERS.dashboard = function(el){
 
     ${showStock? `
     <div class="section-head"><h2>Estoque baixo</h2></div>
-    <div class="table-wrap">
+    <div class="table-wrap" style="margin-bottom:24px;">
       <table><thead><tr><th>Produto</th><th>Categoria</th><th>Stock</th><th>Mínimo</th></tr></thead>
       <tbody>
         ${lowStock.map(p=>`<tr><td>${p.name}</td><td>${p.category}</td><td style="color:var(--bad);font-weight:700;">${p.stock} ${p.unit}</td><td>${p.minStock} ${p.unit}</td></tr>`).join('') || `<tr class="empty-row"><td colspan="4">Nenhum produto em nível crítico.</td></tr>`}
+      </tbody></table>
+    </div>` : ''}
+
+    ${showStock && expiringSoon.length? `
+    <div class="section-head"><h2>⏳ Produtos com validade a vencer</h2><div class="actions"><button class="btn btn-sm" onclick="navigate('produtos')">Ver produtos</button></div></div>
+    <div class="table-wrap">
+      <table><thead><tr><th>Produto</th><th>Categoria</th><th>Validade</th><th>Estado</th></tr></thead>
+      <tbody>
+        ${expiringSoon.map(p=>{ const d=daysUntil(p.expiryDate); return `<tr>
+          <td><strong>${p.name}</strong></td>
+          <td>${p.category}</td>
+          <td>${fmtDate(p.expiryDate)}</td>
+          <td>${d<0?`<span class="tag tag-bad">Vencido há ${Math.abs(d)} dia(s)</span>`:`<span class="tag tag-bad">Vence em ${d} dia${d===1?'':'s'}</span>`}</td>
+        </tr>`; }).join('')}
       </tbody></table>
     </div>` : ''}
   `;
@@ -1348,7 +1380,7 @@ RENDERERS.produtos = function(el){
     <div class="pill-tabs">${cats.map(c=>`<button class="pill-tab ${c===produtoCat?'active':''}" onclick="produtoCat='${c}';navigate('produtos')">${c}</button>`).join('')}</div>
     <div class="section-head"><div></div><div class="actions"><button class="btn btn-bronze" onclick="openProductModal()">${ic('plus',14)} Novo produto</button></div></div>
     <div class="table-wrap">
-      <table><thead><tr><th>Produto</th><th>Cód. barras</th><th>Categoria</th><th>Fornecedor</th><th>Preço venda</th><th>Custo</th><th>Stock</th><th></th></tr></thead>
+      <table><thead><tr><th>Produto</th><th>Cód. barras</th><th>Categoria</th><th>Fornecedor</th><th>Preço venda</th><th>Custo</th><th>Stock</th><th>Validade</th><th></th></tr></thead>
       <tbody>
         ${list.map(p=>{ const sup = DB.suppliers.find(s=>s.id===p.supplierId); return `<tr>
           <td><strong>${p.name}</strong></td>
@@ -1358,11 +1390,12 @@ RENDERERS.produtos = function(el){
           <td><strong>${fmt(p.price)}</strong></td>
           <td>${fmt(p.cost)}</td>
           <td>${p.stock<=p.minStock?`<span class="tag tag-bad">${p.stock} ${p.unit}</span>`:`${p.stock} ${p.unit}`}</td>
+          <td>${expiryTagHTML(p.expiryDate)}</td>
           <td style="white-space:nowrap;">
             <button class="btn btn-sm" onclick="openProductModal('${p.id}')">${ic('edit',13)}</button>
             <button class="btn btn-sm btn-danger" onclick="deleteProduct('${p.id}')">${ic('trash',13)}</button>
           </td>
-        </tr>`; }).join('') || `<tr class="empty-row"><td colspan="8">Nenhum produto nesta categoria.</td></tr>`}
+        </tr>`; }).join('') || `<tr class="empty-row"><td colspan="9">Nenhum produto nesta categoria.</td></tr>`}
       </tbody></table>
     </div>
   `;
@@ -1396,6 +1429,7 @@ function openProductModal(id, prefillBarcode){
       <div class="field"><label>Stock mínimo</label><input type="number" id="f-minstock" value="${p?p.minStock:5}"></div>
       <div class="field"><label>Unidade</label><input id="f-unit" value="${p?p.unit:'un'}"></div>
     </div>
+    <div class="field"><label>Data de validade (opcional)</label><input type="date" id="f-expiry" value="${p?p.expiryDate||'':''}"></div>
   `, `
     <button class="btn" onclick="closeModal()">Cancelar</button>
     <button class="btn btn-primary" onclick="saveProduct(${p?`'${p.id}'`:'null'})">Guardar</button>
@@ -1415,6 +1449,7 @@ function saveProduct(id){
     stock:Number(document.getElementById('f-stock').value)||0,
     minStock:Number(document.getElementById('f-minstock').value)||0,
     unit:document.getElementById('f-unit').value.trim()||'un',
+    expiryDate:document.getElementById('f-expiry').value||'',
   };
   if(id){ Object.assign(DB.products.find(p=>p.id===id), data); toast('Produto atualizado.'); }
   else { DB.products.push({id:uid(), ...data}); toast('Produto criado.'); }
@@ -1480,6 +1515,7 @@ function saveStockMove(){
   const reason = document.getElementById('f-reason').value.trim();
   const supplierId = (type==='entrada' && document.getElementById('f-supplier').value) || null;
   const p = productById(productId);
+  if(!p){ toast('Registe pelo menos um produto antes de criar um movimento de stock.','bad'); return; }
   if(type==='entrada') p.stock += qty;
   else if(type==='saida') p.stock = Math.max(0,p.stock-qty);
   else p.stock = qty;
@@ -1622,12 +1658,22 @@ function saveProf(id){
 let cart = [];
 let posTab = 'servicos';
 let posClientId = '';
+let vendaView = 'nova';
+let vendaSearchQuery = '';
 let checkoutDepositContext = null; // {orderId, depositApplied, depositMethod} — set by convertOrderToSale
 const IMMEDIATE_METHODS = ['Numerário','M-Pesa','E-Mola','Cartão POS','Transferência'];
 RENDERERS.vendas = function(el){
+  const viewTabsHTML = `<div class="pill-tabs">
+    <button class="pill-tab ${vendaView==='nova'?'active':''}" onclick="vendaView='nova';navigate('vendas')">Nova Venda</button>
+    <button class="pill-tab ${vendaView==='pesquisa'?'active':''}" onclick="vendaView='pesquisa';navigate('vendas')">Pesquisar Venda</button>
+  </div>`;
+  if(vendaView==='pesquisa'){
+    el.innerHTML = viewTabsHTML + renderVendaSearch();
+    return;
+  }
   const openSession = DB.cashSessions.find(c=>c.status==='aberto');
   if(!openSession){
-    el.innerHTML = `<div class="panel" style="text-align:center;padding:50px 20px;">
+    el.innerHTML = viewTabsHTML + `<div class="panel" style="text-align:center;padding:50px 20px;">
       <h2 style="margin-top:0;">Caixa fechado</h2>
       <p style="color:var(--ink-soft);font-size:13.5px;">Abra o caixa para iniciar as vendas do dia.</p>
       <button class="btn btn-primary" onclick="navigate('caixa')">Ir para o Caixa</button>
@@ -1635,7 +1681,7 @@ RENDERERS.vendas = function(el){
     return;
   }
   const catalog = posTab==='servicos' ? DB.services : DB.products;
-  el.innerHTML = `
+  el.innerHTML = viewTabsHTML + `
     <div class="pos-wrap">
       <div class="pos-catalog">
         <div class="pill-tabs">
@@ -1680,6 +1726,49 @@ RENDERERS.vendas = function(el){
     </div>
   `;
 };
+function renderVendaSearch(){
+  const q = (vendaSearchQuery||'').trim().toLowerCase();
+  let results = [];
+  if(q){
+    const qDigits = q.replace(/\D/g,'');
+    results = DB.sales.filter(s=>{
+      const invoiceStr = String(s.invoice).padStart(5,'0');
+      const cName = s.clientId ? clientName(s.clientId).toLowerCase() : 'cliente avulso';
+      const invoiceMatch = qDigits && (invoiceStr.includes(qDigits) || String(s.invoice).includes(qDigits));
+      return invoiceMatch || cName.includes(q);
+    }).sort((a,b)=>(b.date+b.time).localeCompare(a.date+a.time));
+  }
+  return `
+    <div class="panel" style="margin-bottom:16px;">
+      <div class="field" style="margin-bottom:0;">
+        <label>Pesquisar por nome do cliente ou Nº da fatura/recibo</label>
+        <div style="display:flex;gap:8px;">
+          <input id="venda-search-input" value="${vendaSearchQuery||''}" placeholder="Ex.: Yassira ou 00042" style="flex:1;" oninput="vendaSearchQuery=this.value" onkeydown="if(event.key==='Enter'){navigate('vendas')}">
+          <button class="btn btn-primary" onclick="navigate('vendas')">${ic('tag',13)} Pesquisar</button>
+          ${vendaSearchQuery? `<button class="btn" onclick="vendaSearchQuery='';navigate('vendas')">Limpar</button>`:''}
+        </div>
+      </div>
+    </div>
+    ${q? `
+    <div class="table-wrap">
+      <table><thead><tr><th>Nº</th><th>Data</th><th>Cliente</th><th>Documento</th><th>Pagamento</th><th>Total</th><th></th></tr></thead>
+      <tbody>
+        ${results.map(s=>`<tr>
+          <td>${String(s.invoice).padStart(5,'0')}${s.editedBy?` <span class="tag tag-warn">Corrigida</span>`:''}</td>
+          <td>${fmtDate(s.date)} ${s.time}</td>
+          <td>${s.clientId? clientName(s.clientId) : 'Cliente avulso'}</td>
+          <td>${s.docType||'Fatura-Recibo'}</td>
+          <td>${saleMethodLabel(s)}</td>
+          <td><strong>${fmt(s.total)}</strong></td>
+          <td style="white-space:nowrap;">
+            <button class="btn btn-sm" onclick="reprintSale('${s.id}')">Reimprimir</button>
+            ${isAdmin()?`<button class="btn btn-sm" onclick="openEditSaleModal('${s.id}')">Corrigir</button>`:''}
+          </td>
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="7">Nenhuma venda encontrada para "${vendaSearchQuery}".</td></tr>`}
+      </tbody></table>
+    </div>` : `<p style="font-size:12.5px;color:var(--ink-soft);text-align:center;margin-top:20px;">Escreva o nome do cliente ou o número da fatura/recibo para pesquisar.</p>`}
+  `;
+}
 function cartTotal(){ return cart.reduce((a,i)=>a+i.price*i.qty,0); }
 function renderCartItems(){
   if(!cart.length) return `<p style="font-size:12.5px;color:var(--ink-soft);text-align:center;margin-top:30px;">Carrinho vazio.<br>Selecione serviços ou produtos.</p>`;
@@ -1734,10 +1823,14 @@ function scanToAddToCart(){
 function changeQty(idx,delta){
   const item = cart[idx];
   if(item.type!=='product') return;
-  const p = productById(item.refId);
   const newQty = item.qty+delta;
   if(newQty<1){ removeFromCart(idx); return; }
-  if(newQty>p.stock){ toast('Stock insuficiente.','bad'); return; }
+  // items without a linked catalog product (e.g. a non-catalogued item carried over
+  // from a customer order/encomenda) have no stock to check against.
+  if(item.refId){
+    const p = productById(item.refId);
+    if(p && newQty>p.stock){ toast('Stock insuficiente.','bad'); return; }
+  }
   item.qty = newQty; navigate('vendas');
 }
 function removeFromCart(idx){ cart.splice(idx,1); navigate('vendas'); }
@@ -2268,7 +2361,7 @@ RENDERERS.caixa = function(el){
   el.innerHTML = `
     <div class="grid-kpi">
       <div class="kpi-card"><div class="label">Aberto às</div><div class="value" style="font-size:19px;">${openSession.openedAt.slice(11,16)}</div><div class="sub">fundo: ${fmt(openSession.openingAmount)}</div></div>
-      <div class="kpi-card"><div class="label">Vendas na sessão</div><div class="value">${b.sessionSales.length}</div><div class="sub">${fmt(b.sessionSales.reduce((a,s)=>a+s.total,0))}</div></div>
+      <div class="kpi-card"><div class="label">Vendas na sessão</div><div class="value">${b.sessionSales.length}</div><div class="sub">${fmt(b.sessionSales.reduce((a,s)=>a+salePayments(s).reduce((x,p)=>x+p.amount,0),0))} cobrados hoje</div></div>
       <div class="kpi-card"><div class="label">Numerário esperado</div><div class="value">${fmt(b.expectedCash)}</div><div class="sub">ver detalhe abaixo</div></div>
     </div>
     <div class="panel">
@@ -2421,7 +2514,7 @@ RENDERERS.relatorios = function(el){
       <tbody>
         ${movements.map(m=>`<tr>
           <td>${fmtDate(m.date)} ${m.time||''}</td>
-          <td>${m.type==='retirada'? `<span class="tag tag-bad">Retirada</span>` : `<span class="tag tag-good">Sinal recebido</span>`}</td>
+          <td>${m.type==='retirada'? `<span class="tag tag-bad">Retirada</span>` : `<span class="tag tag-good">${(m.description||'').toLowerCase().includes('parcela')?'Recebimento':'Sinal recebido'}</span>`}</td>
           <td>${m.method}</td>
           <td><strong>${m.type==='retirada'?'− ':'+ '}${fmt(m.amount)}</strong></td>
           <td>${m.description||'—'}</td>
@@ -2490,7 +2583,7 @@ function openEditSaleModal(id){
     </div>
     <button class="btn btn-sm" style="margin-bottom:16px;" onclick="addEditItem()">${ic('plus',13)} Adicionar à venda</button>
     <div class="field"><label>Desconto (MT)</label><input type="number" id="ef-discount" value="${sale.discount}" oninput="updateEditTotal()"></div>
-    <div class="field"><label>Método de pagamento</label><select id="f-paymethod" onchange="toggleInstallmentFields()">${availableMethods.map(m=>`<option ${sale.paymentMethod===m?'selected':''}>${m}</option>`).join('')}</select></div>
+    <div class="field"><label>Método de pagamento</label><select id="f-paymethod" onchange="toggleEditInstallmentFields()">${availableMethods.map(m=>`<option ${sale.paymentMethod===m?'selected':''}>${m}</option>`).join('')}</select></div>
     <div id="f-installment-wrap" style="display:none;background:var(--cream);border-radius:8px;padding:12px 14px;margin-bottom:13px;">
       <div class="field-row cols-2">
         <div class="field" style="margin-bottom:8px;"><label>Nº de parcelas</label><input type="number" id="f-installments" value="${sale.installments&&sale.installments.length>1?sale.installments.length:2}" min="2" max="24" oninput="updateEditTotal()"></div>
@@ -2507,7 +2600,12 @@ function openEditSaleModal(id){
     </div>
   `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="saveEditedSale()">Guardar correção</button>`, true);
   renderEditCartItems();
-  setTimeout(toggleInstallmentFields, 0);
+  setTimeout(toggleEditInstallmentFields, 0);
+}
+function toggleEditInstallmentFields(){
+  const method = document.getElementById('f-paymethod').value;
+  document.getElementById('f-installment-wrap').style.display = method==='Pagamento Parcelado' ? 'block':'none';
+  document.getElementById('f-credit-wrap').style.display = method==='Crédito (Super Cliente)' ? 'block':'none';
 }
 function editCartTotal(){ return editCart.reduce((a,i)=>a+i.price*i.qty,0); }
 function renderEditCartItems(){
@@ -2853,8 +2951,22 @@ function markInstallmentPaid(saleId, instId){
   const sale = DB.sales.find(s=>s.id===saleId);
   const inst = sale && sale.installments.find(i=>i.id===instId);
   if(!inst) return;
+  openModal('Registar recebimento', `
+    <p style="font-size:12.5px;color:var(--ink-soft);margin-top:0;">${sale.clientId?clientName(sale.clientId):'Cliente avulso'} — venda Nº ${String(sale.invoice).padStart(5,'0')}: <strong>${fmt(inst.amount)}</strong></p>
+    <div class="field"><label>Método de recebimento</label><select id="ip-method">${IMMEDIATE_METHODS.map(m=>`<option>${m}</option>`).join('')}</select></div>
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="confirmInstallmentPaid('${saleId}','${instId}')">Confirmar recebimento</button>`);
+}
+function confirmInstallmentPaid(saleId, instId){
+  const sale = DB.sales.find(s=>s.id===saleId);
+  const inst = sale && sale.installments.find(i=>i.id===instId);
+  if(!inst) return;
+  const method = document.getElementById('ip-method').value;
   inst.status='pago'; inst.paidDate=today();
-  save(); toast('Parcela marcada como paga.'); navigate('contabilidade');
+  const openSession = DB.cashSessions.find(c=>c.status==='aberto');
+  DB.cashMovements.push({id:uid(), date:today(), time:nowTime(), type:'sinal', method, amount:inst.amount, cashSessionId: openSession?openSession.id:null, relatedOrderId:null, relatedClientId:sale.clientId||null, description:'Recebimento de parcela/crédito — venda Nº '+String(sale.invoice).padStart(5,'0'), createdBy:session?session.name:''});
+  save(); closeModal();
+  toast(openSession? 'Parcela marcada como paga — refletida no caixa de hoje.' : 'Parcela marcada como paga (não há caixa aberto, por isso não entrou em nenhuma sessão).');
+  navigate('contabilidade');
 }
 
 function computeBalancete(monthSales, monthExpenses){

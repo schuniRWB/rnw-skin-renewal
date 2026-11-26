@@ -681,6 +681,7 @@ function migrate(db){
   db.purchaseOrders = db.purchaseOrders || [];
   db.customerOrders.forEach(o=>{ if(o.depositMethod===undefined) o.depositMethod = null; if(o.depositDate===undefined) o.depositDate = null; });
   db.cashMovements = db.cashMovements || [];
+  db.reconciliations = db.reconciliations || [];
   db.products.forEach(p=>{ if(p.barcode===undefined) p.barcode = ''; if(p.expiryDate===undefined) p.expiryDate = ''; if(p.photo===undefined) p.photo = ''; });
   db.services.forEach(s=>{ if(!s.consumables) s.consumables = []; });
   db.sales.forEach(s=>{
@@ -2994,6 +2995,7 @@ RENDERERS.contabilidade = function(el){
         <button class="pill-tab ${contabTab==='balancete'?'active':''}" onclick="contabTab='balancete';navigate('contabilidade')">Balancete</button>
         <button class="pill-tab ${contabTab==='iva'?'active':''}" onclick="contabTab='iva';navigate('contabilidade')">Apuramento de IVA</button>
         <button class="pill-tab ${contabTab==='irpc'?'active':''}" onclick="contabTab='irpc';navigate('contabilidade')">Estimativa de IRPC</button>
+        <button class="pill-tab ${contabTab==='reconciliacao'?'active':''}" onclick="contabTab='reconciliacao';navigate('contabilidade')">Reconciliação</button>
         <button class="pill-tab ${contabTab==='despesas'?'active':''}" onclick="contabTab='despesas';navigate('contabilidade')">Despesas / Compras</button>
         <button class="pill-tab ${contabTab==='parcelamentos'?'active':''}" onclick="contabTab='parcelamentos';navigate('contabilidade')">Parcelamentos</button>
         <button class="pill-tab ${contabTab==='pettycash'?'active':''}" onclick="contabTab='pettycash';navigate('contabilidade')">Petty Cash</button>
@@ -3007,10 +3009,104 @@ RENDERERS.contabilidade = function(el){
   if(contabTab==='balancete') renderBalancete(body, monthSales, monthExpenses);
   else if(contabTab==='iva') renderIva(body, monthSales, monthExpenses);
   else if(contabTab==='irpc') renderIrpc(body, monthSales, monthExpenses);
+  else if(contabTab==='reconciliacao') renderReconciliacao(body);
   else if(contabTab==='parcelamentos') renderParcelamentos(body);
   else if(contabTab==='pettycash') renderPettyCash(body);
   else renderDespesas(body, monthExpenses);
 };
+function monthMovementByMethod(monthStr){
+  const sales = DB.sales.filter(s=>s.date.slice(0,7)===monthStr);
+  const byMethodSales = {}; PAY_METHODS.forEach(m=>byMethodSales[m]=0);
+  sales.forEach(s=> salePayments(s).forEach(p=>{ byMethodSales[p.method] = (byMethodSales[p.method]||0) + p.amount; }));
+  const byMethodExpenses = {}; CASH_FORMS.forEach(f=>byMethodExpenses[f]=0);
+  DB.expenses.filter(e=>e.date.slice(0,7)===monthStr).forEach(e=>{
+    const {origin, form} = parseExpenseSource(e.paymentSource);
+    if(origin==='Caixa') byMethodExpenses[form] = (byMethodExpenses[form]||0) + e.amount;
+  });
+  const byMethodWithdrawals = {}; CASH_FORMS.forEach(f=>byMethodWithdrawals[f]=0);
+  const byMethodDeposits = {}; CASH_FORMS.forEach(f=>byMethodDeposits[f]=0);
+  DB.cashMovements.filter(m=>m.date.slice(0,7)===monthStr).forEach(m=>{
+    if(m.type==='retirada') byMethodWithdrawals[m.method] = (byMethodWithdrawals[m.method]||0) + m.amount;
+    else if(m.type==='sinal') byMethodDeposits[m.method] = (byMethodDeposits[m.method]||0) + m.amount;
+  });
+  const net = {};
+  CASH_FORMS.forEach(f=>{ net[f] = (byMethodSales[f]||0) + (byMethodDeposits[f]||0) - (byMethodExpenses[f]||0) - (byMethodWithdrawals[f]||0); });
+  return {byMethodSales, byMethodExpenses, byMethodWithdrawals, byMethodDeposits, net};
+}
+function renderReconciliacao(el){
+  const m = monthMovementByMethod(contabMonth);
+  const lastByMethod = {};
+  CASH_FORMS.forEach(f=>{
+    const recs = DB.reconciliations.filter(r=>r.month===contabMonth && r.method===f).sort((a,b)=>b.confirmedAt.localeCompare(a.confirmedAt));
+    lastByMethod[f] = recs[0] || null;
+  });
+  el.innerHTML = `
+    <p style="font-size:12px;color:var(--ink-soft);margin-top:0;">Compare o movimento líquido do mês calculado pelo sistema (vendas + sinais recebidos − despesas pagas do caixa − retiradas) com o valor real confirmado no extrato do M-Pesa/E-Mola/banco ou na contagem física do numerário, e registe a diferença para auditoria.</p>
+    <div class="table-wrap" style="margin-bottom:22px;">
+      <table><thead><tr><th>Forma</th><th>Movimento esperado (sistema)</th><th>Valor confirmado</th><th>Diferença</th><th>Última reconciliação</th><th></th></tr></thead>
+      <tbody>
+        ${CASH_FORMS.map(f=>{
+          const last = lastByMethod[f];
+          const expected = m.net[f]||0;
+          const key = f.replace(/\s/g,'');
+          return `<tr>
+            <td><strong>${f}</strong></td>
+            <td>${fmt(expected)}</td>
+            <td><input type="number" id="rec-confirmed-${key}" value="${last?last.confirmedAmount:expected.toFixed(2)}" style="width:120px;" oninput="updateReconDiff('${f}')"></td>
+            <td id="rec-diff-${key}" style="font-weight:700;"></td>
+            <td style="font-size:11px;color:var(--ink-soft);">${last? fmtDate(last.confirmedAt.slice(0,10))+' por '+(last.confirmedBy||'—') : 'Ainda não reconciliado'}</td>
+            <td><button class="btn btn-sm" onclick="saveReconciliation('${f}')">Guardar</button></td>
+          </tr>`;
+        }).join('')}
+      </tbody></table>
+    </div>
+    <h3 style="font-size:14px;margin-bottom:10px;">Histórico de reconciliações</h3>
+    <div class="table-wrap">
+      <table><thead><tr><th>Mês</th><th>Forma</th><th>Esperado</th><th>Confirmado</th><th>Diferença</th><th>Notas</th><th>Por</th><th></th></tr></thead>
+      <tbody>
+        ${[...DB.reconciliations].sort((a,b)=>b.confirmedAt.localeCompare(a.confirmedAt)).map(r=>`<tr>
+          <td>${r.month}</td><td>${r.method}</td><td>${fmt(r.expectedMovement)}</td><td>${fmt(r.confirmedAmount)}</td>
+          <td style="color:${Math.abs(r.difference)>0.5?'var(--bad)':'var(--good)'};font-weight:700;">${fmt(r.difference)}</td>
+          <td>${r.notes||'—'}</td><td>${r.confirmedBy||'—'}</td>
+          <td><button class="btn btn-sm btn-danger" onclick="deleteReconciliation('${r.id}')">${ic('trash',13)}</button></td>
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="8">Sem reconciliações registadas.</td></tr>`}
+      </tbody></table>
+    </div>
+  `;
+  CASH_FORMS.forEach(f=>updateReconDiff(f));
+}
+function updateReconDiff(method){
+  const key = method.replace(/\s/g,'');
+  const input = document.getElementById('rec-confirmed-'+key);
+  const diffEl = document.getElementById('rec-diff-'+key);
+  if(!input || !diffEl) return;
+  const m = monthMovementByMethod(contabMonth);
+  const expected = m.net[method]||0;
+  const confirmed = Number(input.value)||0;
+  const diff = confirmed - expected;
+  diffEl.textContent = fmt(diff);
+  diffEl.style.color = Math.abs(diff)>0.5 ? 'var(--bad)' : 'var(--good)';
+}
+function saveReconciliation(method){
+  const key = method.replace(/\s/g,'');
+  const input = document.getElementById('rec-confirmed-'+key);
+  if(!input) return;
+  const m = monthMovementByMethod(contabMonth);
+  const expected = m.net[method]||0;
+  const confirmed = Number(input.value)||0;
+  const difference = confirmed - expected;
+  const notes = Math.abs(difference)>0.5 ? (window.prompt('Diferença de '+fmt(difference)+' detetada. Adicione uma nota explicando o motivo (opcional):','')||'') : '';
+  DB.reconciliations.push({
+    id:uid(), month:contabMonth, method, expectedMovement:expected, confirmedAmount:confirmed, difference, notes,
+    confirmedBy: session?session.name:'', confirmedAt: new Date().toISOString(),
+  });
+  save(); toast('Reconciliação de '+method+' guardada.'); navigate('contabilidade');
+}
+function deleteReconciliation(id){
+  confirmAction('Eliminar este registo de reconciliação?', ()=>{
+    DB.reconciliations = DB.reconciliations.filter(r=>r.id!==id); save(); toast('Reconciliação eliminada.','bad'); navigate('contabilidade');
+  });
+}
 function pettyCashBalanceByForm(){
   const bal = {}; PETTY_FORMS.forEach(f=>bal[f]=0);
   (DB.pettyCash.fundEntries||[]).forEach(f=>{ bal[f.form||'Numerário'] = (bal[f.form||'Numerário']||0) + f.amount; });
@@ -3409,9 +3505,10 @@ RENDERERS.config = function(el){
       <div id="import-result" style="font-size:12px;margin-top:10px;"></div>
     </div>
     <div class="panel" style="max-width:480px;border-color:var(--warn);">
-      <h3 style="margin-top:0;font-size:14px;color:var(--warn);">Reiniciar dados financeiros</h3>
-      <p style="font-size:12px;color:var(--ink-soft);">Apaga todas as <strong>vendas</strong>, todo o histórico de <strong>caixa</strong> e todas as <strong>despesas</strong> (usados no Balancete, IVA e IRPC). Clientes, serviços, produtos, profissionais, estoque, pacotes e utilizadores não são afetados. Útil, por exemplo, para começar um novo ano fiscal.</p>
-      <button class="btn btn-danger" style="border-color:var(--warn);color:var(--warn);" onclick="resetFinancialData()">Reiniciar vendas, caixa e despesas</button>
+      <h3 style="margin-top:0;font-size:14px;color:var(--warn);">Zerar e reiniciar movimentações financeiras</h3>
+      <p style="font-size:12px;color:var(--ink-soft);">Apaga <strong>todas as vendas</strong>, todo o histórico de <strong>caixa</strong> (sessões, retiradas, sinais), todas as <strong>despesas</strong>, o <strong>Petty Cash</strong>, as <strong>encomendas de clientes</strong>, as <strong>compras a fornecedores</strong>, os <strong>pacotes de clientes</strong> vendidos, os <strong>parcelamentos/créditos</strong> e as <strong>reconciliações</strong> — tudo o que entra no Balancete, IVA e IRPC. A numeração das faturas recomeça do Nº 1.</p>
+      <p style="font-size:12px;color:var(--ink-soft);"><strong>Mantém intactos</strong>: produtos (catálogo e stock atual), serviços, clientes, profissionais, fornecedores e os utilizadores/perfis cadastrados (logins e permissões).</p>
+      <button class="btn btn-danger" style="border-color:var(--warn);color:var(--warn);" onclick="resetFinancialData()">Zerar movimentações financeiras</button>
     </div>
     <div class="panel" style="max-width:480px;border-color:var(--bad);">
       <h3 style="margin-top:0;font-size:14px;color:var(--bad);">Repor tudo</h3>
@@ -3506,14 +3603,23 @@ function importData(){
   reader.readAsText(file);
 }
 function resetFinancialData(){
-  confirmAction('Isto irá apagar permanentemente todas as vendas, todo o histórico de caixa e todas as despesas registadas. Clientes, serviços, produtos, profissionais, estoque e pacotes de clientes não são afetados. Esta ação não pode ser desfeita. Continuar?', ()=>{
-    DB.sales = [];
-    DB.cashSessions = [];
-    DB.expenses = [];
-    DB.settings.nextInvoice = 1;
-    save();
-    toast('Vendas, caixa e despesas repostos.','bad');
-    navigate('dashboard');
+  confirmAction('Isto irá apagar permanentemente todas as vendas, caixa, despesas, Petty Cash, encomendas, compras, pacotes de clientes, parcelamentos e reconciliações. Produtos, serviços, clientes, profissionais, fornecedores e utilizadores/perfis NÃO são afetados. Esta ação não pode ser desfeita. Continuar?', ()=>{
+    confirmAction('Tem a certeza? Todos os valores de vendas, caixa e despesas já registados serão perdidos permanentemente — recomenda-se exportar/imprimir os relatórios do período anterior antes de continuar.', ()=>{
+      DB.sales = [];
+      DB.cashSessions = [];
+      DB.cashMovements = [];
+      DB.expenses = [];
+      DB.customerOrders = [];
+      DB.purchaseOrders = [];
+      DB.clientPackages = [];
+      DB.pettyCash = {fundEntries:[]};
+      DB.stockMovements = [];
+      DB.reconciliations = [];
+      DB.settings.nextInvoice = 1;
+      save();
+      toast('Movimentações financeiras zeradas. Produtos e perfis cadastrados foram mantidos.','bad');
+      navigate('dashboard');
+    });
   });
 }
 function resetAll(){

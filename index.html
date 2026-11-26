@@ -681,7 +681,8 @@ function migrate(db){
   db.purchaseOrders = db.purchaseOrders || [];
   db.customerOrders.forEach(o=>{ if(o.depositMethod===undefined) o.depositMethod = null; if(o.depositDate===undefined) o.depositDate = null; });
   db.cashMovements = db.cashMovements || [];
-  db.products.forEach(p=>{ if(p.barcode===undefined) p.barcode = ''; if(p.expiryDate===undefined) p.expiryDate = ''; });
+  db.products.forEach(p=>{ if(p.barcode===undefined) p.barcode = ''; if(p.expiryDate===undefined) p.expiryDate = ''; if(p.photo===undefined) p.photo = ''; });
+  db.services.forEach(s=>{ if(!s.consumables) s.consumables = []; });
   db.sales.forEach(s=>{
     if(!s.payments){ s.payments = [{method:s.paymentMethod, amount:s.total}]; }
     if(s.depositApplied===undefined) s.depositApplied = 0;
@@ -1285,7 +1286,7 @@ RENDERERS.servicos = function(el){
     <div class="pill-tabs">${cats.map(c=>`<button class="pill-tab ${c===servicoCat?'active':''}" onclick="servicoCat='${c}';navigate('servicos')">${c}</button>`).join('')}</div>
     <div class="section-head"><div></div><div class="actions"><button class="btn" onclick="openCategoryModal()">${ic('layers',14)} Gerir categorias</button><button class="btn btn-bronze" onclick="openServiceModal()">${ic('plus',14)} Novo serviço</button></div></div>
     <div class="table-wrap">
-      <table><thead><tr><th>Serviço</th><th>Categoria</th><th>Tipo</th><th>Duração</th><th>Preço</th><th></th></tr></thead>
+      <table><thead><tr><th>Serviço</th><th>Categoria</th><th>Tipo</th><th>Duração</th><th>Preço</th><th>Consumíveis</th><th></th></tr></thead>
       <tbody>
         ${list.map(s=>`<tr>
           <td><strong>${s.name}</strong></td>
@@ -1293,17 +1294,20 @@ RENDERERS.servicos = function(el){
           <td><span class="tag ${s.type==='pacote'?'tag-warn':'tag-neutral'}">${s.type==='pacote'?'Pacote · '+s.packageSessions+'x':'Avulso'}</span></td>
           <td>${s.duration} min</td>
           <td><strong>${fmt(s.type==='pacote'?s.packagePrice:s.price)}</strong></td>
+          <td>${(s.consumables&&s.consumables.length)?`<span class="tag tag-neutral">${s.consumables.length} item${s.consumables.length===1?'':'s'}</span>`:'—'}</td>
           <td style="white-space:nowrap;">
             <button class="btn btn-sm" onclick="openServiceModal('${s.id}')">${ic('edit',13)}</button>
             <button class="btn btn-sm btn-danger" onclick="deleteService('${s.id}')">${ic('trash',13)}</button>
           </td>
-        </tr>`).join('') || `<tr class="empty-row"><td colspan="6">Nenhum serviço nesta categoria.</td></tr>`}
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="7">Nenhum serviço nesta categoria.</td></tr>`}
       </tbody></table>
     </div>
   `;
 };
+let editServiceConsumables = [];
 function openServiceModal(id){
   const s = id ? DB.services.find(x=>x.id===id) : null;
+  editServiceConsumables = s ? (s.consumables||[]).map(c=>({...c})) : [];
   openModal(s?'Editar serviço':'Novo serviço', `
     <div class="field"><label>Nome</label><input id="f-name" value="${s?s.name:''}"></div>
     <div class="field-row cols-2">
@@ -1321,16 +1325,58 @@ function openServiceModal(id){
       <div class="field"><label>Nº de sessões</label><input type="number" id="f-sessions" value="${s?s.packageSessions:6}"></div>
       <div class="field"><label>Preço do pacote</label><input type="number" id="f-packageprice" value="${s?s.packagePrice:0}"></div>
     </div>
+    <div class="field" style="margin-bottom:8px;">
+      <label>Consumíveis necessários (luvas, agulhas, produtos, etc.)</label>
+      <p style="font-size:10.5px;color:var(--ink-soft);margin:2px 0 8px;">Cada vez que este serviço for vendido, as quantidades abaixo são descontadas automaticamente do stock — e entram nos alertas de estoque baixo e de validade a vencer, tal como qualquer outro produto.</p>
+      <div id="service-consumables-list" style="margin-bottom:8px;"></div>
+      ${DB.products.length ? `
+      <div style="display:flex;gap:8px;align-items:end;">
+        <select id="sc-product" style="flex:1;">${DB.products.map(p=>`<option value="${p.id}">${p.name} (stock ${p.stock} ${p.unit})</option>`).join('')}</select>
+        <input type="number" id="sc-qty" value="1" min="0.01" step="0.01" style="width:80px;">
+        <button type="button" class="btn btn-sm" onclick="addServiceConsumable()">${ic('plus',13)} Adicionar</button>
+      </div>` : `<p style="font-size:11px;color:var(--ink-soft);">Registe produtos no catálogo (Produtos) para poder associá-los como consumíveis.</p>`}
+    </div>
   `, `
     <button class="btn" onclick="closeModal()">Cancelar</button>
     <button class="btn btn-primary" onclick="saveService(${s?`'${s.id}'`:'null'})">Guardar</button>
   `);
+  renderServiceConsumables();
 }
 function toggleServiceType(){
   const t = document.getElementById('f-type').value;
   document.getElementById('f-avulso-wrap').style.display = t==='avulso'?'block':'none';
   document.getElementById('f-pacote-wrap').style.display = t==='pacote'?'grid':'none';
 }
+function renderServiceConsumables(){
+  const el = document.getElementById('service-consumables-list');
+  if(!el) return;
+  el.innerHTML = editServiceConsumables.length ? editServiceConsumables.map((c,idx)=>{
+    const p = productById(c.productId);
+    return `<div class="cart-line">
+      <div style="flex:1;">
+        <div style="font-weight:700;">${p?p.name:'Produto removido'}</div>
+        <div style="color:var(--ink-soft);font-size:11px;">${p?(p.stock+' '+p.unit+' em stock'):''}</div>
+      </div>
+      <div style="text-align:right;">
+        <div>${c.qty} ${p?p.unit:''} / venda</div>
+        <button class="btn btn-sm btn-danger" style="margin-top:4px;" onclick="removeServiceConsumable(${idx})">Remover</button>
+      </div>
+    </div>`;
+  }).join('') : `<p style="font-size:11.5px;color:var(--ink-soft);">Nenhum consumível associado a este serviço.</p>`;
+}
+function addServiceConsumable(){
+  const sel = document.getElementById('sc-product');
+  const qtyInput = document.getElementById('sc-qty');
+  if(!sel || !qtyInput) return;
+  const productId = sel.value;
+  const qty = Number(qtyInput.value);
+  if(!productId){ toast('Escolha um produto para adicionar.','bad'); return; }
+  if(!qty || qty<=0){ toast('Indique uma quantidade válida.','bad'); return; }
+  const existing = editServiceConsumables.find(c=>c.productId===productId);
+  if(existing){ existing.qty += qty; } else { editServiceConsumables.push({productId, qty}); }
+  renderServiceConsumables();
+}
+function removeServiceConsumable(idx){ editServiceConsumables.splice(idx,1); renderServiceConsumables(); }
 function saveService(id){
   const name = document.getElementById('f-name').value.trim();
   if(!name){ toast('Indique o nome do serviço.','bad'); return; }
@@ -1341,6 +1387,7 @@ function saveService(id){
     price: type==='avulso'? Number(document.getElementById('f-price').value)||0 : 0,
     packageSessions: type==='pacote'? Number(document.getElementById('f-sessions').value)||0 : 0,
     packagePrice: type==='pacote'? Number(document.getElementById('f-packageprice').value)||0 : 0,
+    consumables: editServiceConsumables.map(c=>({...c})),
   };
   if(id){ Object.assign(DB.services.find(s=>s.id===id), data); toast('Serviço atualizado.'); }
   else { DB.services.push({id:uid(), ...data}); toast('Serviço criado.'); }
@@ -1413,16 +1460,22 @@ function deleteCategory(name){
    PRODUTOS
    ========================================================================= */
 let produtoCat = 'Todos';
+let produtoSearch = '';
 RENDERERS.produtos = function(el){
   const cats = ['Todos', ...PRODUCT_CATS];
-  const list = DB.products.filter(p=> produtoCat==='Todos' || p.category===produtoCat);
+  const q = (produtoSearch||'').trim().toLowerCase();
+  const list = DB.products.filter(p=> (produtoCat==='Todos' || p.category===produtoCat) && (!q || p.name.toLowerCase().includes(q)) );
   el.innerHTML = `
     <div class="pill-tabs">${cats.map(c=>`<button class="pill-tab ${c===produtoCat?'active':''}" onclick="produtoCat='${c}';navigate('produtos')">${c}</button>`).join('')}</div>
-    <div class="section-head"><div></div><div class="actions"><button class="btn btn-bronze" onclick="openProductModal()">${ic('plus',14)} Novo produto</button></div></div>
+    <div class="section-head">
+      <div style="max-width:320px;flex:1;"><input id="produto-search-input" value="${produtoSearch||''}" placeholder="Pesquisar produto pelo nome..." oninput="produtoSearch=this.value;navigate('produtos')" style="width:100%;"></div>
+      <div class="actions"><button class="btn btn-bronze" onclick="openProductModal()">${ic('plus',14)} Novo produto</button></div>
+    </div>
     <div class="table-wrap">
-      <table><thead><tr><th>Produto</th><th>Cód. barras</th><th>Categoria</th><th>Fornecedor</th><th>Preço venda</th><th>Custo</th><th>Stock</th><th>Validade</th><th></th></tr></thead>
+      <table><thead><tr><th></th><th>Produto</th><th>Cód. barras</th><th>Categoria</th><th>Fornecedor</th><th>Preço venda</th><th>Custo</th><th>Stock</th><th>Validade</th><th></th></tr></thead>
       <tbody>
         ${list.map(p=>{ const sup = DB.suppliers.find(s=>s.id===p.supplierId); return `<tr>
+          <td>${p.photo?`<img src="${p.photo}" style="width:34px;height:34px;object-fit:cover;border-radius:6px;">`:`<div style="width:34px;height:34px;border-radius:6px;background:var(--cream);"></div>`}</td>
           <td><strong>${p.name}</strong></td>
           <td style="font-family:monospace;font-size:11px;">${p.barcode||'—'}</td>
           <td>${p.category}</td>
@@ -1435,7 +1488,7 @@ RENDERERS.produtos = function(el){
             <button class="btn btn-sm" onclick="openProductModal('${p.id}')">${ic('edit',13)}</button>
             <button class="btn btn-sm btn-danger" onclick="deleteProduct('${p.id}')">${ic('trash',13)}</button>
           </td>
-        </tr>`; }).join('') || `<tr class="empty-row"><td colspan="9">Nenhum produto nesta categoria.</td></tr>`}
+        </tr>`; }).join('') || `<tr class="empty-row"><td colspan="10">${q?`Nenhum produto encontrado para "${produtoSearch}".`:'Nenhum produto nesta categoria.'}</td></tr>`}
       </tbody></table>
     </div>
   `;
@@ -1471,10 +1524,55 @@ function openProductModal(id, prefillBarcode){
       <div class="field"><label>Unidade</label><input id="f-unit" value="${p?p.unit:'un'}"></div>
     </div>
     <div class="field"><label>Data de validade (opcional)</label><input type="date" id="f-expiry" value="${p?p.expiryDate||'':''}"></div>
+    <div class="field"><label>Foto do produto (opcional)</label>
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <img id="f-photo-preview" src="${p&&p.photo?p.photo:''}" style="width:64px;height:64px;object-fit:cover;border-radius:8px;background:var(--cream);display:${p&&p.photo?'block':'none'};">
+        <input type="file" id="f-photo-file" accept="image/*" onchange="handleProductPhotoSelect(this)">
+        <input type="hidden" id="f-photo-data" value="${p&&p.photo?p.photo:''}">
+        <button type="button" class="btn btn-sm btn-danger" id="f-photo-remove" style="display:${p&&p.photo?'inline-flex':'none'};" onclick="removeProductPhoto()">Remover foto</button>
+      </div>
+    </div>
   `, `
     <button class="btn" onclick="closeModal()">Cancelar</button>
     <button class="btn btn-primary" onclick="saveProduct(${p?`'${p.id}'`:'null'})">Guardar</button>
   `);
+}
+function handleProductPhotoSelect(input){
+  const file = input.files && input.files[0];
+  if(!file) return;
+  if(!file.type.startsWith('image/')){ toast('Selecione um ficheiro de imagem.','bad'); return; }
+  const reader = new FileReader();
+  reader.onload = function(e){
+    const img = new Image();
+    img.onload = function(){
+      const maxDim = 220;
+      let w = img.width, h = img.height;
+      if(w>h){ if(w>maxDim){ h = Math.round(h*maxDim/w); w = maxDim; } }
+      else { if(h>maxDim){ w = Math.round(w*maxDim/h); h = maxDim; } }
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.6);
+      const dataField = document.getElementById('f-photo-data');
+      const preview = document.getElementById('f-photo-preview');
+      const removeBtn = document.getElementById('f-photo-remove');
+      if(dataField) dataField.value = dataUrl;
+      if(preview){ preview.src = dataUrl; preview.style.display = 'block'; }
+      if(removeBtn) removeBtn.style.display = 'inline-flex';
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+function removeProductPhoto(){
+  const dataField = document.getElementById('f-photo-data');
+  const preview = document.getElementById('f-photo-preview');
+  const removeBtn = document.getElementById('f-photo-remove');
+  const fileInput = document.getElementById('f-photo-file');
+  if(dataField) dataField.value = '';
+  if(preview){ preview.src = ''; preview.style.display = 'none'; }
+  if(removeBtn) removeBtn.style.display = 'none';
+  if(fileInput) fileInput.value = '';
 }
 function saveProduct(id){
   const name = document.getElementById('f-name').value.trim();
@@ -1491,6 +1589,7 @@ function saveProduct(id){
     minStock:Number(document.getElementById('f-minstock').value)||0,
     unit:document.getElementById('f-unit').value.trim()||'un',
     expiryDate:document.getElementById('f-expiry').value||'',
+    photo:document.getElementById('f-photo-data').value||'',
   };
   if(id){ Object.assign(DB.products.find(p=>p.id===id), data); toast('Produto atualizado.'); }
   else { DB.products.push({id:uid(), ...data}); toast('Produto criado.'); }
@@ -1739,6 +1838,7 @@ RENDERERS.vendas = function(el){
             </div>`).join('')
           : DB.products.map(p=>`
             <div class="pos-item-card" onclick="addToCart('product','${p.id}')" style="${p.stock<=0?'opacity:.45;pointer-events:none;':''}">
+              ${p.photo?`<img src="${p.photo}" style="width:38px;height:38px;object-fit:cover;border-radius:6px;margin-right:8px;flex-shrink:0;">`:''}
               <div><div class="nm">${p.name}</div><div class="cat">${p.category} · stock ${p.stock}</div></div>
               <div class="pr">${fmt(p.price)}</div>
             </div>`).join('')}
@@ -2026,6 +2126,19 @@ function finalizeSale(){
     }
     if(item.type==='service' && item.isPackage){
       DB.clientPackages.push({id:uid(), clientId:posClientId||null, serviceId:item.refId, serviceName:item.name, category:item.category, totalSessions:item.packageSessions, usedSessions:0, purchaseDate:today(), price:item.price});
+    }
+    if(item.type==='service'){
+      const svc = serviceById(item.refId);
+      if(svc && svc.consumables && svc.consumables.length){
+        svc.consumables.forEach(c=>{
+          const cp = productById(c.productId);
+          if(cp){
+            const used = c.qty * item.qty;
+            cp.stock = Math.max(0, cp.stock - used);
+            DB.stockMovements.push({id:uid(), productId:cp.id, type:'saida', qty:used, reason:'Consumo do serviço: '+svc.name, date:today()});
+          }
+        });
+      }
     }
   });
 
@@ -2729,9 +2842,22 @@ function saveEditedSale(){
   }
 
   // reconcile stock: restore what the original sale had deducted, then deduct what the corrected sale needs
+  // (this covers both products sold directly and consumables used by any services on the invoice)
   const netDelta = {}; // productId -> qty change to apply (positive = deduct more, negative = restore)
+  const addServiceConsumableDeltas = (items, sign)=>{
+    items.forEach(i=>{
+      if(i.type==='service' && i.refId){
+        const svc = serviceById(i.refId);
+        if(svc && svc.consumables && svc.consumables.length){
+          svc.consumables.forEach(c=>{ netDelta[c.productId] = (netDelta[c.productId]||0) + sign*c.qty*i.qty; });
+        }
+      }
+    });
+  };
   sale.items.forEach(i=>{ if(i.type==='product' && i.refId) netDelta[i.refId] = (netDelta[i.refId]||0) - i.qty; });
   editCart.forEach(i=>{ if(i.type==='product' && i.refId) netDelta[i.refId] = (netDelta[i.refId]||0) + i.qty; });
+  addServiceConsumableDeltas(sale.items, -1);
+  addServiceConsumableDeltas(editCart, 1);
   Object.entries(netDelta).forEach(([productId, delta])=>{
     if(!delta) return;
     const p = productById(productId);

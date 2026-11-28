@@ -927,8 +927,25 @@ function navigate(page){
   document.getElementById('today-date').textContent = fmtDateLong(today());
   updateCashBadge();
   const container = document.getElementById('page-content');
+  // A live search field calls navigate() on every keystroke to re-filter the list, which rebuilds
+  // the whole page and would otherwise make the field lose focus after just one letter typed.
+  // Remember what was focused (and the cursor position) so it can be restored after the rebuild.
+  const active = document.activeElement;
+  let focusRestore = null;
+  if(active && container.contains(active) && (active.tagName==='INPUT' || active.tagName==='TEXTAREA') && active.id){
+    focusRestore = {id:active.id, start:active.selectionStart, end:active.selectionEnd};
+  }
   container.innerHTML = '';
   (RENDERERS[page]||function(){container.innerHTML='<p>Página não encontrada.</p>';})(container);
+  if(focusRestore){
+    const el = document.getElementById(focusRestore.id);
+    if(el && (el.tagName==='INPUT' || el.tagName==='TEXTAREA')){
+      el.focus();
+      if(typeof focusRestore.start==='number'){
+        try{ el.setSelectionRange(focusRestore.start, focusRestore.end); }catch(e){}
+      }
+    }
+  }
 }
 function updateCashBadge(){
   const badge = document.getElementById('cash-badge');
@@ -1280,12 +1297,17 @@ function openClientProfile(id){
    SERVIÇOS
    ========================================================================= */
 let servicoCat = 'Todos';
+let servicoSearch = '';
 RENDERERS.servicos = function(el){
   const cats = ['Todos', ...serviceCats()];
-  const list = DB.services.filter(s=> servicoCat==='Todos' || s.category===servicoCat);
+  const q = (servicoSearch||'').trim().toLowerCase();
+  const list = DB.services.filter(s=> (servicoCat==='Todos' || s.category===servicoCat) && (!q || s.name.toLowerCase().includes(q)) );
   el.innerHTML = `
     <div class="pill-tabs">${cats.map(c=>`<button class="pill-tab ${c===servicoCat?'active':''}" onclick="servicoCat='${c}';navigate('servicos')">${c}</button>`).join('')}</div>
-    <div class="section-head"><div></div><div class="actions"><button class="btn" onclick="openCategoryModal()">${ic('layers',14)} Gerir categorias</button><button class="btn btn-bronze" onclick="openServiceModal()">${ic('plus',14)} Novo serviço</button></div></div>
+    <div class="section-head">
+      <div style="max-width:320px;flex:1;"><input id="servico-search-input" value="${servicoSearch||''}" placeholder="Pesquisar serviço pelo nome..." oninput="servicoSearch=this.value;navigate('servicos')" style="width:100%;"></div>
+      <div class="actions"><button class="btn" onclick="openCategoryModal()">${ic('layers',14)} Gerir categorias</button><button class="btn btn-bronze" onclick="openServiceModal()">${ic('plus',14)} Novo serviço</button></div>
+    </div>
     <div class="table-wrap">
       <table><thead><tr><th>Serviço</th><th>Categoria</th><th>Tipo</th><th>Duração</th><th>Preço</th><th>Consumíveis</th><th></th></tr></thead>
       <tbody>
@@ -1300,7 +1322,7 @@ RENDERERS.servicos = function(el){
             <button class="btn btn-sm" onclick="openServiceModal('${s.id}')">${ic('edit',13)}</button>
             <button class="btn btn-sm btn-danger" onclick="deleteService('${s.id}')">${ic('trash',13)}</button>
           </td>
-        </tr>`).join('') || `<tr class="empty-row"><td colspan="7">Nenhum serviço nesta categoria.</td></tr>`}
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="7">${q?`Nenhum serviço encontrado para "${servicoSearch}".`:'Nenhum serviço nesta categoria.'}</td></tr>`}
       </tbody></table>
     </div>
   `;
@@ -1799,6 +1821,7 @@ function saveProf(id){
 let cart = [];
 let posTab = 'servicos';
 let posClientId = '';
+let posSearch = '';
 let vendaView = 'nova';
 let vendaSearchQuery = '';
 let checkoutDepositContext = null; // {orderId, depositApplied, depositMethod} — set by convertOrderToSale
@@ -1821,7 +1844,9 @@ RENDERERS.vendas = function(el){
     </div>`;
     return;
   }
-  const catalog = posTab==='servicos' ? DB.services : DB.products;
+  const posQ = (posSearch||'').trim().toLowerCase();
+  const posServices = DB.services.filter(s=>!posQ || s.name.toLowerCase().includes(posQ));
+  const posProducts = DB.products.filter(p=>!posQ || p.name.toLowerCase().includes(posQ));
   el.innerHTML = viewTabsHTML + `
     <div class="pos-wrap">
       <div class="pos-catalog">
@@ -1830,19 +1855,20 @@ RENDERERS.vendas = function(el){
           <button class="pill-tab ${posTab==='produtos'?'active':''}" onclick="posTab='produtos';navigate('vendas')">Produtos</button>
           <button class="btn btn-sm" style="margin-left:auto;" onclick="scanToAddToCart()" title="Para telemóvel/tablet sem leitor físico">${ic('tag',13)} Câmara</button>
         </div>
-        <p style="font-size:10.5px;color:var(--ink-soft);margin:6px 0 0;">Tem um leitor de código de barras USB ou sem fios? Basta disparar o leitor aqui — o produto é adicionado ao carrinho automaticamente, sem precisar de clicar em nada.</p>
+        <input id="pos-search-input" value="${posSearch||''}" placeholder="Pesquisar ${posTab==='servicos'?'serviço':'produto'} pelo nome..." oninput="posSearch=this.value;navigate('vendas')" style="width:100%;margin:8px 0;">
+        <p style="font-size:10.5px;color:var(--ink-soft);margin:0 0 6px;">Tem um leitor de código de barras USB ou sem fios? Basta disparar o leitor aqui — o produto é adicionado ao carrinho automaticamente, sem precisar de clicar em nada.</p>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;">
-          ${posTab==='servicos' ? DB.services.map(s=>`
+          ${posTab==='servicos' ? (posServices.map(s=>`
             <div class="pos-item-card" onclick="addToCart('service','${s.id}')">
               <div><div class="nm">${s.name}</div><div class="cat">${s.category}${s.type==='pacote'?' · Pacote '+s.packageSessions+'x':''}</div></div>
               <div class="pr">${fmt(s.type==='pacote'?s.packagePrice:s.price)}</div>
-            </div>`).join('')
-          : DB.products.map(p=>`
+            </div>`).join('') || `<p style="font-size:12px;color:var(--ink-soft);grid-column:1/-1;">Nenhum serviço encontrado para "${posSearch}".</p>`)
+          : (posProducts.map(p=>`
             <div class="pos-item-card" onclick="addToCart('product','${p.id}')" style="${p.stock<=0?'opacity:.45;pointer-events:none;':''}">
               ${p.photo?`<img src="${p.photo}" style="width:38px;height:38px;object-fit:cover;border-radius:6px;margin-right:8px;flex-shrink:0;">`:''}
               <div><div class="nm">${p.name}</div><div class="cat">${p.category} · stock ${p.stock}</div></div>
               <div class="pr">${fmt(p.price)}</div>
-            </div>`).join('')}
+            </div>`).join('') || `<p style="font-size:12px;color:var(--ink-soft);grid-column:1/-1;">Nenhum produto encontrado para "${posSearch}".</p>`)}
         </div>
       </div>
       <div class="pos-cart">

@@ -436,6 +436,14 @@ const ICONS = {
   cartdown:'<circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2 3h2l2.4 12.2a2 2 0 0 0 2 1.6h8.8a2 2 0 0 0 2-1.6L21 7H6"/><path d="M17 1v7"/><path d="M14 5l3 3 3-3"/>',
 };
 function ic(name,size=16){return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]||''}</svg>`;}
+function searchBoxHTML(id, value, placeholder, varName, page){
+  const v = value || '';
+  const esc = String(v).replace(/"/g,'&quot;');
+  return `<div style="display:flex;align-items:center;gap:8px;flex:1;max-width:360px;">
+    <div class="search-box" style="max-width:280px;">${ic('search',14)}<input id="${id}" value="${esc}" placeholder="${placeholder}" oninput="${varName}=this.value;navigate('${page}')" autocomplete="off"></div>
+    ${v?`<button type="button" class="btn btn-sm" title="Limpar pesquisa" onclick="${varName}='';navigate('${page}')">✕</button>`:''}
+  </div>`;
+}
 
 const PAY_METHODS = ['Numerário','M-Pesa','E-Mola','Cartão POS','Transferência','Pagamento Parcelado','Crédito (Super Cliente)'];
 const CASH_FORMS = ['Numerário','M-Pesa','E-Mola','Transferência Bancária'];
@@ -1301,11 +1309,11 @@ let servicoSearch = '';
 RENDERERS.servicos = function(el){
   const cats = ['Todos', ...serviceCats()];
   const q = (servicoSearch||'').trim().toLowerCase();
-  const list = DB.services.filter(s=> (servicoCat==='Todos' || s.category===servicoCat) && (!q || s.name.toLowerCase().includes(q)) );
+  const list = DB.services.filter(s=> (servicoCat==='Todos' || s.category===servicoCat) && (!q || s.name.toLowerCase().includes(q)) ).sort((a,b)=>a.name.localeCompare(b.name,'pt'));
   el.innerHTML = `
     <div class="pill-tabs">${cats.map(c=>`<button class="pill-tab ${c===servicoCat?'active':''}" onclick="servicoCat='${c}';navigate('servicos')">${c}</button>`).join('')}</div>
     <div class="section-head">
-      <div style="max-width:320px;flex:1;"><input id="servico-search-input" value="${servicoSearch||''}" placeholder="Pesquisar serviço pelo nome..." oninput="servicoSearch=this.value;navigate('servicos')" style="width:100%;"></div>
+      ${searchBoxHTML('servico-search-input', servicoSearch, 'Pesquisar serviço pelo nome...', 'servicoSearch', 'servicos')}
       <div class="actions"><button class="btn" onclick="openCategoryModal()">${ic('layers',14)} Gerir categorias</button><button class="btn btn-bronze" onclick="openServiceModal()">${ic('plus',14)} Novo serviço</button></div>
     </div>
     <div class="table-wrap">
@@ -1487,11 +1495,11 @@ let produtoSearch = '';
 RENDERERS.produtos = function(el){
   const cats = ['Todos', ...PRODUCT_CATS];
   const q = (produtoSearch||'').trim().toLowerCase();
-  const list = DB.products.filter(p=> (produtoCat==='Todos' || p.category===produtoCat) && (!q || p.name.toLowerCase().includes(q)) );
+  const list = DB.products.filter(p=> (produtoCat==='Todos' || p.category===produtoCat) && (!q || p.name.toLowerCase().includes(q)) ).sort((a,b)=>a.name.localeCompare(b.name,'pt'));
   el.innerHTML = `
     <div class="pill-tabs">${cats.map(c=>`<button class="pill-tab ${c===produtoCat?'active':''}" onclick="produtoCat='${c}';navigate('produtos')">${c}</button>`).join('')}</div>
     <div class="section-head">
-      <div style="max-width:320px;flex:1;"><input id="produto-search-input" value="${produtoSearch||''}" placeholder="Pesquisar produto pelo nome..." oninput="produtoSearch=this.value;navigate('produtos')" style="width:100%;"></div>
+      ${searchBoxHTML('produto-search-input', produtoSearch, 'Pesquisar produto pelo nome...', 'produtoSearch', 'produtos')}
       <div class="actions"><button class="btn btn-bronze" onclick="openProductModal()">${ic('plus',14)} Novo produto</button></div>
     </div>
     <div class="table-wrap">
@@ -1627,17 +1635,20 @@ function deleteProduct(id){
 /* =========================================================================
    ESTOQUE
    ========================================================================= */
+let estoqueSearch = '';
 RENDERERS.estoque = function(el){
   const moves = [...DB.stockMovements].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,40);
+  const q = (estoqueSearch||'').trim().toLowerCase();
+  const stockList = DB.products.filter(p=> !q || p.name.toLowerCase().includes(q) ).sort((a,b)=>a.name.localeCompare(b.name,'pt'));
   el.innerHTML = `
-    <div class="section-head"><h2>Níveis de stock</h2><div class="actions"><button class="btn btn-bronze" onclick="openStockMoveModal()">${ic('plus',14)} Movimento de stock</button></div></div>
+    <div class="section-head"><h2>Níveis de stock</h2>${searchBoxHTML('estoque-search-input', estoqueSearch, 'Pesquisar produto pelo nome...', 'estoqueSearch', 'estoque')}<div class="actions"><button class="btn btn-bronze" onclick="openStockMoveModal()">${ic('plus',14)} Movimento de stock</button></div></div>
     <div class="table-wrap" style="margin-bottom:24px;">
       <table><thead><tr><th>Produto</th><th>Categoria</th><th>Stock</th><th>Mínimo</th><th>Estado</th></tr></thead>
       <tbody>
-        ${DB.products.map(p=>`<tr>
+        ${stockList.map(p=>`<tr>
           <td><strong>${p.name}</strong></td><td>${p.category}</td><td>${p.stock} ${p.unit}</td><td>${p.minStock} ${p.unit}</td>
           <td>${p.stock<=p.minStock?'<span class="tag tag-bad">Repor</span>':'<span class="tag tag-good">OK</span>'}</td>
-        </tr>`).join('')}
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="5">Nenhum produto encontrado para "${estoqueSearch}".</td></tr>`}
       </tbody></table>
     </div>
     <div class="section-head"><h2>Movimentos recentes</h2></div>
@@ -1845,8 +1856,8 @@ RENDERERS.vendas = function(el){
     return;
   }
   const posQ = (posSearch||'').trim().toLowerCase();
-  const posServices = DB.services.filter(s=>!posQ || s.name.toLowerCase().includes(posQ));
-  const posProducts = DB.products.filter(p=>!posQ || p.name.toLowerCase().includes(posQ));
+  const posServices = DB.services.filter(s=>!posQ || s.name.toLowerCase().includes(posQ)).sort((a,b)=>a.name.localeCompare(b.name,'pt'));
+  const posProducts = DB.products.filter(p=>!posQ || p.name.toLowerCase().includes(posQ)).sort((a,b)=>a.name.localeCompare(b.name,'pt'));
   el.innerHTML = viewTabsHTML + `
     <div class="pos-wrap">
       <div class="pos-catalog">
@@ -1855,7 +1866,7 @@ RENDERERS.vendas = function(el){
           <button class="pill-tab ${posTab==='produtos'?'active':''}" onclick="posTab='produtos';navigate('vendas')">Produtos</button>
           <button class="btn btn-sm" style="margin-left:auto;" onclick="scanToAddToCart()" title="Para telemóvel/tablet sem leitor físico">${ic('tag',13)} Câmara</button>
         </div>
-        <input id="pos-search-input" value="${posSearch||''}" placeholder="Pesquisar ${posTab==='servicos'?'serviço':'produto'} pelo nome..." oninput="posSearch=this.value;navigate('vendas')" style="width:100%;margin:8px 0;">
+        <div style="margin:8px 0;">${searchBoxHTML('pos-search-input', posSearch, 'Pesquisar '+(posTab==='servicos'?'serviço':'produto')+' pelo nome...', 'posSearch', 'vendas')}</div>
         <p style="font-size:10.5px;color:var(--ink-soft);margin:0 0 6px;">Tem um leitor de código de barras USB ou sem fios? Basta disparar o leitor aqui — o produto é adicionado ao carrinho automaticamente, sem precisar de clicar em nada.</p>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;">
           ${posTab==='servicos' ? (posServices.map(s=>`

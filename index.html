@@ -468,6 +468,7 @@ function parseExpenseSource(src){
   return {origin:'Outro', form:null};
 }
 const PRODUCT_CATS = ['Pele','Cabelo','Corpo','Suplementação'];
+const COST_CURRENCIES = {MT:'MT — Metical', EUR:'EUR — Euro', USD:'USD — Dólar americano', ZAR:'ZAR — Rand sul-africano'};
 const SERVICE_CATS_DEFAULT = ['Depilação a Laser','Microagulhamento','Limpeza de Pele'];
 function serviceCats(){ return DB.serviceCategories || SERVICE_CATS_DEFAULT; }
 
@@ -652,7 +653,7 @@ function bootstrapDB(company, admin){
       address: company.address || '',
       phone: company.phone || '',
       nuit: company.nuit || '',
-      ivaRate: 16, irpcRate: 32,
+      ivaRate: 16, irpcRate: 32, transportRatePerKg: 1400,
     },
   };
 }
@@ -672,6 +673,7 @@ function migrate(db){
   db.settings.nuit = db.settings.nuit || '';
   db.settings.ivaRate = db.settings.ivaRate!=null ? db.settings.ivaRate : 16;
   db.settings.irpcRate = db.settings.irpcRate!=null ? db.settings.irpcRate : 32;
+  db.settings.transportRatePerKg = db.settings.transportRatePerKg!=null ? db.settings.transportRatePerKg : 1400;
   db.users.forEach(u=>{ if(!u.id) u.id = uid(); });
   db.clients.forEach(c=>{ if(c.special==null) c.special = false; if(c.superClient==null) c.superClient = false; });
   db.stockMovements.forEach(m=>{ if(m.supplierId===undefined) m.supplierId = null; });
@@ -690,7 +692,16 @@ function migrate(db){
   db.customerOrders.forEach(o=>{ if(o.depositMethod===undefined) o.depositMethod = null; if(o.depositDate===undefined) o.depositDate = null; });
   db.cashMovements = db.cashMovements || [];
   db.reconciliations = db.reconciliations || [];
-  db.products.forEach(p=>{ if(p.barcode===undefined) p.barcode = ''; if(p.expiryDate===undefined) p.expiryDate = ''; if(p.photo===undefined) p.photo = ''; });
+  db.products.forEach(p=>{
+    if(p.barcode===undefined) p.barcode = '';
+    if(p.expiryDate===undefined) p.expiryDate = '';
+    if(p.photo===undefined) p.photo = '';
+    if(p.costCurrency===undefined){ p.costCurrency='MT'; p.costValue=p.cost||0; p.costRate=1; }
+    if(p.costDiscountPct===undefined) p.costDiscountPct = 0;
+    if(p.weightGrams===undefined) p.weightGrams = 0;
+    if(p.transportRatePerKg===undefined) p.transportRatePerKg = 1400;
+    if(p.costOther===undefined) p.costOther = 0;
+  });
   db.services.forEach(s=>{ if(!s.consumables) s.consumables = []; });
   db.sales.forEach(s=>{
     if(!s.payments){ s.payments = [{method:s.paymentMethod, amount:s.total}]; }
@@ -771,22 +782,38 @@ document.getElementById('overlay').addEventListener('click', e=>{ if(e.target.id
    sozinho — exatamente como um teclado. Por isso funciona em qualquer PC e em
    qualquer navegador, mesmo quando a leitura por câmara (BarcodeDetector) não é
    suportada. Basta "ouvir" as teclas em vez de pedir acesso à câmara. */
+/* Nota sobre o limiar de tempo: um leitor USB é quase instantâneo entre teclas,
+   mas um leitor sem fios/Bluetooth pode ter intervalos bem maiores (50-200ms)
+   entre caracteres devido ao próprio protocolo sem fios — por isso o limiar é
+   generoso (300ms), continuando muito mais rápido do que alguém a escrever de
+   propósito um código de 8-13 dígitos à mão. Como nem todos os leitores estão
+   configurados para "carregar" em Enter no fim, também finalizamos sozinhos a
+   leitura ao fim de 220ms sem mais nenhuma tecla, sem depender do Enter. */
 let _hwScanBuffer = '';
 let _hwScanLastTs = 0;
+let _hwScanIdleTimer = null;
+function _hwScanFinalize(){
+  const code = _hwScanBuffer;
+  _hwScanBuffer = '';
+  if(code.length>=4) handleHardwareScan(code);
+}
 document.addEventListener('keydown', function(e){
+  const tag = (e.target && e.target.tagName || '').toLowerCase();
+  const isTyping = tag==='input' || tag==='textarea' || (e.target && e.target.isContentEditable);
+  if(isTyping) return; // deixa o utilizador escrever normalmente nos campos (incl. o campo de código de barras)
   const now = Date.now();
   const gap = now - _hwScanLastTs;
   _hwScanLastTs = now;
-  if(gap > 60) _hwScanBuffer = ''; // uma pessoa a digitar é sempre bem mais lenta do que isto
-  const tag = (e.target && e.target.tagName || '').toLowerCase();
-  const isTyping = tag==='input' || tag==='textarea' || (e.target && e.target.isContentEditable);
+  if(gap > 300) _hwScanBuffer = '';
+  clearTimeout(_hwScanIdleTimer);
   if(e.key === 'Enter'){
-    const code = _hwScanBuffer;
-    _hwScanBuffer = '';
-    if(code.length>=4 && !isTyping) handleHardwareScan(code);
+    if(_hwScanBuffer.length>=4) _hwScanFinalize(); else _hwScanBuffer = '';
     return;
   }
-  if(e.key && e.key.length===1) _hwScanBuffer += e.key;
+  if(e.key && e.key.length===1){
+    _hwScanBuffer += e.key;
+    _hwScanIdleTimer = setTimeout(_hwScanFinalize, 220);
+  }
 });
 function handleHardwareScan(code){
   if(!session) return; // ainda no ecrã de login
@@ -1512,7 +1539,7 @@ RENDERERS.produtos = function(el){
           <td>${p.category}</td>
           <td>${sup? sup.name : `<span class="tag tag-bad">Sem fornecedor</span>`}</td>
           <td><strong>${fmt(p.price)}</strong></td>
-          <td>${fmt(p.cost)}</td>
+          <td>${fmt(p.cost)}${(() => { const bits=[]; if(p.costCurrency&&p.costCurrency!=='MT') bits.push(`${Number(p.costValue||0).toLocaleString('pt-PT',{minimumFractionDigits:2,maximumFractionDigits:2})} ${p.costCurrency} × ${p.costRate}`); if(p.weightGrams) bits.push(`${p.weightGrams}g transp.`); return bits.length?`<div style="font-size:10px;color:var(--ink-soft);">${bits.join(' · ')}</div>`:''; })()}</td>
           <td>${p.stock<=p.minStock?`<span class="tag tag-bad">${p.stock} ${p.unit}</span>`:`${p.stock} ${p.unit}`}</td>
           <td>${expiryTagHTML(p.expiryDate)}</td>
           <td style="white-space:nowrap;">
@@ -1545,9 +1572,26 @@ function openProductModal(id, prefillBarcode){
       <div class="field"><label>Categoria</label><select id="f-cat">${PRODUCT_CATS.map(c=>`<option ${p&&p.category===c?'selected':''}>${c}</option>`).join('')}</select></div>
       <div class="field"><label>Fornecedor</label><select id="f-supplier">${DB.suppliers.map(s=>`<option value="${s.id}" ${p&&p.supplierId===s.id?'selected':''}>${s.name}</option>`).join('')}</select></div>
     </div>
-    <div class="field-row cols-2">
-      <div class="field"><label>Preço de venda</label><input type="number" id="f-price" value="${p?p.price:0}"></div>
-      <div class="field"><label>Custo</label><input type="number" id="f-cost" value="${p?p.cost:0}"></div>
+    <div class="field"><label>Preço de venda</label><input type="number" id="f-price" value="${p?p.price:0}"></div>
+    <div style="border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:14px;background:var(--cream);">
+      <p style="font-weight:700;font-size:12.5px;margin:0 0 10px;">Custo de compra (até à stock)</p>
+      <div class="field-row cols-2">
+        <div class="field"><label>Moeda da compra</label><select id="f-cost-currency" onchange="toggleCostCurrencyFields()">${Object.keys(COST_CURRENCIES).map(c=>`<option value="${c}" ${p&&p.costCurrency===c?'selected':(!p&&c==='MT'?'selected':'')}>${COST_CURRENCIES[c]}</option>`).join('')}</select></div>
+        <div class="field"><label id="f-cost-value-label">Preço de compra (${p&&p.costCurrency?p.costCurrency:'MT'})</label><input type="number" id="f-cost-value" value="${p?(p.costValue!=null?p.costValue:p.cost):0}" oninput="updateCostPreview()"></div>
+      </div>
+      <div class="field-row cols-2">
+        <div class="field"><label>Desconto do fornecedor (%, opcional)</label><input type="number" id="f-cost-discount" value="${p&&p.costDiscountPct?p.costDiscountPct:0}" oninput="updateCostPreview()"></div>
+        <div class="field" id="f-cost-rate-wrap" style="display:${p&&p.costCurrency&&p.costCurrency!=='MT'?'block':'none'};">
+          <label>Taxa de câmbio (1 ${p&&p.costCurrency&&p.costCurrency!=='MT'?p.costCurrency:'EUR'} = ? MT)</label>
+          <input type="number" id="f-cost-rate" value="${p&&p.costRate?p.costRate:''}" placeholder="Ex.: 135" oninput="updateCostPreview()">
+        </div>
+      </div>
+      <div class="field-row cols-2">
+        <div class="field"><label>Peso do produto (gramas)</label><input type="number" id="f-cost-weight" value="${p&&p.weightGrams?p.weightGrams:0}" placeholder="Ex.: 325" oninput="updateCostPreview()"></div>
+        <div class="field"><label>Transporte por kg (MT)</label><input type="number" id="f-cost-transport-rate" value="${p&&p.transportRatePerKg!=null?p.transportRatePerKg:DB.settings.transportRatePerKg}" oninput="updateCostPreview()"></div>
+      </div>
+      <div class="field"><label>Outros custos até à stock (MT, opcional)</label><input type="number" id="f-cost-other" value="${p&&p.costOther?p.costOther:0}" oninput="updateCostPreview()"></div>
+      <div id="f-cost-preview" style="font-size:11.5px;color:var(--ink-soft);line-height:1.6;"></div>
     </div>
     <div class="field-row cols-3">
       <div class="field"><label>Stock atual</label><input type="number" id="f-stock" value="${p?p.stock:0}"></div>
@@ -1567,6 +1611,7 @@ function openProductModal(id, prefillBarcode){
     <button class="btn" onclick="closeModal()">Cancelar</button>
     <button class="btn btn-primary" onclick="saveProduct(${p?`'${p.id}'`:'null'})">Guardar</button>
   `);
+  updateCostPreview();
 }
 function handleProductPhotoSelect(input){
   const file = input.files && input.files[0];
@@ -1605,6 +1650,58 @@ function removeProductPhoto(){
   if(removeBtn) removeBtn.style.display = 'none';
   if(fileInput) fileInput.value = '';
 }
+/* Custo de compra "landed": preço de compra (com desconto do fornecedor e câmbio,
+   se comprado em moeda estrangeira) + custo de transporte (calculado por produto a
+   partir do peso, à taxa normal de 1400 MT/kg) + outros custos até o produto estar
+   na stock. O preço de venda continua a ser definido à parte pelo admin. */
+function computeLandedCost(o){
+  const val = Number(o.costValue)||0;
+  const discPct = Number(o.costDiscountPct)||0;
+  const netVal = val * (1 - discPct/100);
+  const rate = o.costCurrency==='MT' ? 1 : (Number(o.costRate)||0);
+  const purchaseMT = netVal * rate;
+  const weightKg = (Number(o.weightGrams)||0) / 1000;
+  const transportRate = Number(o.transportRatePerKg)||0;
+  const transportMT = weightKg * transportRate;
+  const otherMT = Number(o.costOther)||0;
+  const total = purchaseMT + transportMT + otherMT;
+  return {purchaseMT, transportMT, otherMT, total, discPct, weightKg, transportRate};
+}
+function readCostForm(){
+  return {
+    costCurrency: document.getElementById('f-cost-currency').value,
+    costValue: document.getElementById('f-cost-value').value,
+    costDiscountPct: document.getElementById('f-cost-discount').value,
+    costRate: document.getElementById('f-cost-rate').value,
+    weightGrams: document.getElementById('f-cost-weight').value,
+    transportRatePerKg: document.getElementById('f-cost-transport-rate').value,
+    costOther: document.getElementById('f-cost-other').value,
+  };
+}
+function toggleCostCurrencyFields(){
+  const cur = document.getElementById('f-cost-currency').value;
+  document.getElementById('f-cost-value-label').textContent = 'Preço de compra ('+cur+')';
+  document.getElementById('f-cost-rate-wrap').style.display = cur==='MT' ? 'none' : 'block';
+  const rateLabel = document.querySelector('#f-cost-rate-wrap label');
+  if(rateLabel) rateLabel.textContent = 'Taxa de câmbio (1 '+cur+' = ? MT)';
+  updateCostPreview();
+}
+function updateCostPreview(){
+  const preview = document.getElementById('f-cost-preview');
+  if(!preview) return;
+  const o = readCostForm();
+  if(o.costCurrency!=='MT' && !Number(o.costRate)){
+    preview.innerHTML = 'Indique a taxa de câmbio para calcular o preço de compra em MT.';
+    return;
+  }
+  const r = computeLandedCost(o);
+  const lines = [];
+  lines.push('Preço de compra'+(r.discPct?(' (desconto de '+r.discPct+'%)'):'')+': <strong>'+fmt(r.purchaseMT)+'</strong>');
+  if(r.weightKg>0) lines.push('Transporte ('+(r.weightKg*1000)+' g × '+fmt(r.transportRate)+'/kg): <strong>'+fmt(r.transportMT)+'</strong>');
+  if(r.otherMT>0) lines.push('Outros custos: <strong>'+fmt(r.otherMT)+'</strong>');
+  lines.push('<span style="color:var(--ink);">Custo total (até à stock): <strong>'+fmt(r.total)+'</strong></span>');
+  preview.innerHTML = lines.join('<br>');
+}
 function saveProduct(id){
   const name = document.getElementById('f-name').value.trim();
   if(!name){ toast('Indique o nome do produto.','bad'); return; }
@@ -1612,10 +1709,19 @@ function saveProduct(id){
   if(!supplierId){ toast('Selecione o fornecedor do produto.','bad'); return; }
   const barcode = document.getElementById('f-barcode').value.trim();
   if(barcode && DB.products.some(p=>p.barcode===barcode && p.id!==id)){ toast('Já existe outro produto com este código de barras.','bad'); return; }
+  const costForm = readCostForm();
+  if(costForm.costCurrency!=='MT' && !Number(costForm.costRate)){ toast('Indique a taxa de câmbio para converter o preço de compra para MT.','bad'); return; }
+  const landed = computeLandedCost(costForm);
   const data = {
     name, category:document.getElementById('f-cat').value, supplierId, barcode,
     price:Number(document.getElementById('f-price').value)||0,
-    cost:Number(document.getElementById('f-cost').value)||0,
+    cost:Math.round(landed.total*100)/100,
+    costCurrency:costForm.costCurrency, costValue:Number(costForm.costValue)||0,
+    costRate:costForm.costCurrency==='MT'?1:(Number(costForm.costRate)||0),
+    costDiscountPct:Number(costForm.costDiscountPct)||0,
+    weightGrams:Number(costForm.weightGrams)||0,
+    transportRatePerKg:Number(costForm.transportRatePerKg)||0,
+    costOther:Number(costForm.costOther)||0,
     stock:Number(document.getElementById('f-stock').value)||0,
     minStock:Number(document.getElementById('f-minstock').value)||0,
     unit:document.getElementById('f-unit').value.trim()||'un',
@@ -3530,6 +3636,12 @@ RENDERERS.config = function(el){
       <p style="font-size:11px;color:var(--ink-soft);margin-top:10px;">Usadas no módulo de Contabilidade. Valores por defeito refletem as taxas gerais em vigor em Moçambique (16% IVA, 32% IRPC) — ajuste se o seu regime for diferente.</p>
     </div>
     <div class="panel" style="max-width:480px;">
+      <h3 style="margin-top:0;font-size:14px;">Custo de compra — transporte</h3>
+      <div class="field"><label>Taxa de transporte por defeito (MT por kg)</label><input type="number" id="f-transportrate" value="${DB.settings.transportRatePerKg}"></div>
+      <button class="btn btn-primary" onclick="saveSettings()">Guardar</button>
+      <p style="font-size:11px;color:var(--ink-soft);margin-top:10px;">Este valor vem já preenchido ao criar um novo produto (atualmente ${fmt(DB.settings.transportRatePerKg)}/kg), mas pode sempre ser alterado em cada produto individualmente — por exemplo, se um determinado lote tiver um custo de transporte diferente.</p>
+    </div>
+    <div class="panel" style="max-width:480px;">
       <h3 style="margin-top:0;font-size:14px;">Utilizadores</h3>
       <p style="font-size:12.5px;color:var(--ink-soft);">A criação, edição e remoção de utilizadores é feita no módulo <strong>Utilizadores</strong> (apenas Administrador).</p>
       <button class="btn" onclick="navigate('usuarios')">Ir para Utilizadores</button>
@@ -3561,7 +3673,9 @@ function saveSettings(){
   DB.settings.nuit = document.getElementById('f-nuit').value;
   DB.settings.ivaRate = Number(document.getElementById('f-ivarate').value)||0;
   DB.settings.irpcRate = Number(document.getElementById('f-irpcrate').value)||0;
-  save(); toast('Definições guardadas.');
+  const transportEl = document.getElementById('f-transportrate');
+  if(transportEl) DB.settings.transportRatePerKg = Number(transportEl.value)||0;
+  save(); toast('Definições guardadas.'); navigate('config');
 }
 function importData(){
   const fileInput = document.getElementById('f-importfile');

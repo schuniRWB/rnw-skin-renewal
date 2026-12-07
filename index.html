@@ -530,8 +530,16 @@ function listenFirebase(){
     if(snap.metadata.hasPendingWrites) return; // eco da nossa própria escrita — ignora
     const data = snap.data();
     if(data && data.db){
+      const remoteDB = migrate(JSON.parse(data.db));
+      // nunca aceitar um instantâneo remoto mais antigo do que o que já está
+      // em memória (p.ex. uma escrita atrasada de outro dispositivo) — evita
+      // perder silenciosamente uma alteração feita neste dispositivo entretanto
+      if(DB && (DB._lastModified||0) > (remoteDB._lastModified||0)){
+        updateSyncBadge(snap.metadata.fromCache ? 'offline' : 'online');
+        return;
+      }
       fbApplyingRemote = true;
-      DB = migrate(JSON.parse(data.db));
+      DB = remoteDB;
       localStorage.setItem(DB_KEY, JSON.stringify(DB));
       fbApplyingRemote = false;
       updateSyncBadge(snap.metadata.fromCache ? 'offline' : 'online');
@@ -550,8 +558,21 @@ async function initFirebaseAndBoot(){
       fbDocRef = fbDb.collection(FIRESTORE_PATH.collection).doc(FIRESTORE_PATH.doc);
       const snap = await fbDocRef.get();
       if(snap.exists && snap.data() && snap.data().db){
-        DB = migrate(JSON.parse(snap.data().db));
-        localStorage.setItem(DB_KEY, JSON.stringify(DB));
+        const remoteDB = migrate(JSON.parse(snap.data().db));
+        // Se os dados locais (p.ex. deste dispositivo, feitos mesmo antes de
+        // fechar a app offline) forem mais recentes do que o que está no
+        // Firestore, não os substituir às cegas — isso apagaria silenciosamente
+        // uma alteração local que ainda não tinha chegado a sincronizar (foi
+        // exactamente isto que fez o PIN alterado "voltar atrás"). Mantém-se o
+        // mais recente dos dois e volta a enviar para garantir que ficam iguais.
+        if(localDB && (localDB._lastModified||0) > (remoteDB._lastModified||0)){
+          DB = localDB;
+          localStorage.setItem(DB_KEY, JSON.stringify(DB));
+          pushToFirebase();
+        } else {
+          DB = remoteDB;
+          localStorage.setItem(DB_KEY, JSON.stringify(DB));
+        }
       } else if(localDB){
         DB = localDB;
         pushToFirebase();
@@ -592,6 +613,16 @@ function expiryTagHTML(dateStr){
 }
 function expiringProducts(){
   return DB.products.filter(p=>p.expiryDate && daysUntil(p.expiryDate)<=90).sort((a,b)=>a.expiryDate.localeCompare(b.expiryDate));
+}
+function installmentsDueSoon(){
+  const rows = [];
+  DB.sales.forEach(s=>{
+    if(s.paymentMethod==='Crédito (Super Cliente)') return; // saldo em crédito é acompanhado à parte, em Parcelamentos
+    (s.installments||[]).forEach(inst=>{
+      if(inst.status==='pendente' && inst.dueDate<=addDays(today(),3)) rows.push({sale:s, inst});
+    });
+  });
+  return rows.sort((a,b)=>a.inst.dueDate.localeCompare(b.inst.dueDate));
 }
 function nowTime(){return new Date().toTimeString().slice(0,5);}
 function fmt(n){
@@ -667,6 +698,7 @@ function load(){
   return null; // no data yet — first run needs setup
 }
 function migrate(db){
+  db._lastModified = db._lastModified || 0;
   db.expenses = db.expenses || [];
   db.suppliers = db.suppliers || [];
   db.serviceCategories = db.serviceCategories && db.serviceCategories.length ? db.serviceCategories : [...SERVICE_CATS_DEFAULT];
@@ -710,7 +742,7 @@ function migrate(db){
   });
   return db;
 }
-function save(){ localStorage.setItem(DB_KEY, JSON.stringify(DB)); scheduleFirebaseSave(); }
+function save(){ DB._lastModified = Date.now(); localStorage.setItem(DB_KEY, JSON.stringify(DB)); scheduleFirebaseSave(); }
 
 /* ---------- toast ---------- */
 function toast(msg,type='good'){
@@ -1041,6 +1073,8 @@ RENDERERS.dashboard = function(el){
     .filter(o=> o.status!=='Entregue' && o.status!=='Cancelado' && o.expectedDate && o.expectedDate<=addDays(t,7))
     .sort((a,b)=>a.expectedDate.localeCompare(b.expectedDate)) : [];
   const expiringSoon = showStock ? expiringProducts() : [];
+  const showInstallments = session && (session.role==='Administrador' || session.role==='Recepção');
+  const installmentsDue = showInstallments ? installmentsDueSoon() : [];
 
   const kpis = [];
   if(admin) kpis.push(`<div class="kpi-card"><div class="label">Faturação de hoje</div><div class="value">${fmt(revenueToday)}</div><div class="sub">${salesToday.length} venda(s)</div></div>`);
@@ -1048,6 +1082,7 @@ RENDERERS.dashboard = function(el){
   if(session && session.role!=='Esteticista') kpis.push(`<div class="kpi-card"><div class="label">Pacotes ativos</div><div class="value">${activePkgs}</div><div class="sub">sessões por utilizar</div></div>`);
   if(showStock) kpis.push(`<div class="kpi-card"><div class="label">Alertas de estoque</div><div class="value" style="color:${lowStock.length?'var(--bad)':'var(--ink)'}">${lowStock.length}</div><div class="sub">produto(s) em nível baixo</div></div>`);
   if(showStock) kpis.push(`<div class="kpi-card"><div class="label">Validade a vencer</div><div class="value" style="color:${expiringSoon.length?'var(--bad)':'var(--ink)'}">${expiringSoon.length}</div><div class="sub">produto(s) a 3 meses ou vencido(s)</div></div>`);
+  if(showInstallments) kpis.push(`<div class="kpi-card"><div class="label">Parcelas a cobrar</div><div class="value" style="color:${installmentsDue.length?'var(--bad)':'var(--ink)'}">${installmentsDue.length}</div><div class="sub">vencem nos próximos 3 dias ou já venceram</div></div>`);
 
   el.innerHTML = `
     <div class="grid-kpi">${kpis.join('')}</div>
@@ -1077,6 +1112,26 @@ RENDERERS.dashboard = function(el){
           <td>${o.items.map(i=>`${i.qty}x ${i.name}`).join(', ')}</td>
           <td><span class="tag ${ORDER_STATUS_TAG[o.status]}">${o.status}</span></td>
         </tr>`).join('')}
+      </tbody></table>
+    </div>` : ''}
+
+    ${installmentsDue.length? `
+    <div class="section-head"><h2>💰 Parcelas a cobrar</h2>${isAdmin()?`<div class="actions"><button class="btn btn-sm" onclick="contabTab='parcelamentos';navigate('contabilidade')">Ver Parcelamentos</button></div>`:''}</div>
+    <div class="table-wrap" style="margin-bottom:24px;">
+      <table><thead><tr><th>Cliente</th><th>Venda Nº</th><th>Parcela</th><th>Vencimento</th><th>Valor</th><th></th></tr></thead>
+      <tbody>
+        ${installmentsDue.map(({sale,inst})=>{
+          const d = daysUntil(inst.dueDate);
+          const tag = d<0? `<span class="tag tag-bad">Atrasada ${Math.abs(d)} dia(s)</span>` : (d===0? `<span class="tag tag-bad">Vence hoje</span>` : `<span class="tag tag-warn">Vence em ${d} dia${d===1?'':'s'}</span>`);
+          return `<tr>
+            <td>${sale.clientId? clientName(sale.clientId) : 'Cliente avulso'}</td>
+            <td>${String(sale.invoice).padStart(5,'0')}</td>
+            <td>Parcela ${inst.n}/${inst.of}</td>
+            <td>${fmtDate(inst.dueDate)} ${tag}</td>
+            <td><strong>${fmt(inst.amount)}</strong></td>
+            <td><button class="btn btn-sm" onclick="markInstallmentPaid('${sale.id}','${inst.id}')">Marcar como paga</button></td>
+          </tr>`;
+        }).join('')}
       </tbody></table>
     </div>` : ''}
 
@@ -2233,7 +2288,10 @@ function buildInstallments(paymentMethod, total){
   }
   return installments;
 }
+let _finalizingSale = false;
 function finalizeSale(){
+  if(_finalizingSale) return; // evita registar a mesma venda duas vezes com um duplo clique/duplo toque
+  if(!cart.length){ toast('O carrinho está vazio.','bad'); return; }
   const discount = Number(document.getElementById('f-discount').value)||0;
   const paytype = document.getElementById('f-paytype').value;
   const professionalId = document.getElementById('f-payprof').value;
@@ -2245,6 +2303,17 @@ function finalizeSale(){
   let payments = [];
   let installments = [];
   if(paytype==='imediato'){
+    // se ainda houver um valor escrito no campo "Valor" que não chegou a ser
+    // adicionado com o botão "Adicionar método", inclui-o automaticamente —
+    // evita que a venda fique presa por se ter esquecido desse clique
+    const plAmountEl = document.getElementById('pl-amount');
+    const pendingAmount = plAmountEl ? (Number(plAmountEl.value)||0) : 0;
+    if(pendingAmount > 0){
+      const pendingMethod = document.getElementById('pl-method').value;
+      checkoutPayments.push({method:pendingMethod, amount:pendingAmount});
+      plAmountEl.value = 0;
+      renderPaymentSplit();
+    }
     const assigned = checkoutPayments.reduce((a,p)=>a+p.amount,0);
     if(Math.abs(assigned-remainder) > 0.5){
       toast(`O valor atribuído (${fmt(assigned)}) tem de ser igual ao valor a cobrar agora (${fmt(remainder)}).`,'bad'); return;
@@ -2258,6 +2327,7 @@ function finalizeSale(){
     payments = remainder>0 ? [{method:paytype, amount:remainder}] : [];
     installments = remainder>0 ? buildInstallments(paytype, remainder) : [];
   }
+  _finalizingSale = true;
 
   // stock deduction
   cart.forEach(item=>{
@@ -2303,6 +2373,7 @@ function finalizeSale(){
   toast('Venda registada com sucesso.');
   printReceipt(sale);
   navigate('vendas');
+  _finalizingSale = false;
 }
 function printReceipt(sale){
   const client = sale.clientId? clientName(sale.clientId) : 'Cliente avulso';

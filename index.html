@@ -445,7 +445,7 @@ function searchBoxHTML(id, value, placeholder, varName, page){
   </div>`;
 }
 
-const PAY_METHODS = ['Numerário','M-Pesa','E-Mola','Cartão POS','Transferência','Pagamento Parcelado','Crédito (Super Cliente)'];
+const PAY_METHODS = ['Numerário','M-Pesa','E-Mola','Cartão POS','Transferência','Pagamento Parcelado','Crédito (Super Cliente)','Venda a Crédito'];
 const CASH_FORMS = ['Numerário','M-Pesa','E-Mola','Transferência Bancária'];
 const PETTY_FORMS = ['Numerário','M-Pesa','E-Mola'];
 function expenseSourceOptionsHTML(selected){
@@ -1126,7 +1126,7 @@ RENDERERS.dashboard = function(el){
           return `<tr>
             <td>${sale.clientId? clientName(sale.clientId) : 'Cliente avulso'}</td>
             <td>${String(sale.invoice).padStart(5,'0')}</td>
-            <td>Parcela ${inst.n}/${inst.of}</td>
+            <td>${sale.paymentMethod==='Venda a Crédito'? 'Venda a Crédito' : `Parcela ${inst.n}/${inst.of}`}</td>
             <td>${fmtDate(inst.dueDate)} ${tag}</td>
             <td><strong>${fmt(inst.amount)}</strong></td>
             <td><button class="btn btn-sm" onclick="markInstallmentPaid('${sale.id}','${inst.id}')">Marcar como paga</button></td>
@@ -2185,7 +2185,7 @@ function checkoutTargetAmount(){
 }
 function openCheckoutModal(){
   const client = posClientId ? DB.clients.find(c=>c.id===posClientId) : null;
-  const specialMethods = ['Pagamento Parcelado'].concat(client&&client.superClient ? ['Crédito (Super Cliente)'] : []);
+  const specialMethods = ['Pagamento Parcelado','Venda a Crédito'].concat(client&&client.superClient ? ['Crédito (Super Cliente)'] : []);
   checkoutPayments = [];
   openModal('Finalizar venda', `
     <div style="max-height:180px;overflow-y:auto;margin-bottom:14px;">
@@ -2213,14 +2213,23 @@ function openCheckoutModal(){
     </div>
     <div id="f-installment-wrap" style="display:none;background:var(--cream);border-radius:8px;padding:12px 14px;margin-bottom:13px;">
       <div class="field-row cols-2">
-        <div class="field" style="margin-bottom:8px;"><label>Nº de parcelas</label><input type="number" id="f-installments" value="2" min="2" max="24"></div>
+        <div class="field" style="margin-bottom:8px;"><label>Valor de entrada (opcional, MT)</label><input type="number" id="f-installment-entrada" value="0" oninput="renderPaymentSplit()"></div>
+        <div class="field" style="margin-bottom:8px;"><label>Método da entrada</label><select id="f-installment-entrada-method">${IMMEDIATE_METHODS.map(m=>`<option>${m}</option>`).join('')}</select></div>
+      </div>
+      <div class="field-row cols-2">
+        <div class="field" style="margin-bottom:8px;"><label>Nº de parcelas (do restante)</label><input type="number" id="f-installments" value="2" min="2" max="24"></div>
         <div class="field" style="margin-bottom:8px;"><label>Intervalo (dias)</label><input type="number" id="f-installmentgap" value="30"></div>
       </div>
       <div class="field" style="margin-bottom:0;"><label>Data da 1ª parcela</label><input type="date" id="f-installmentstart" value="${today()}"></div>
-      <p style="font-size:11px;color:var(--ink-soft);margin:8px 0 0;">As parcelas ficam registadas como pendentes e podem ser marcadas como pagas em Contabilidade → Parcelamentos.</p>
+      <p style="font-size:11px;color:var(--ink-soft);margin:8px 0 0;">Se o cliente deixar uma entrada agora, esse valor entra no caixa de hoje; o restante fica dividido nas parcelas, registadas como pendentes e marcáveis como pagas em Contabilidade → Parcelamentos — aparecem também no Dashboard quando faltarem 3 dias ou menos para vencer.</p>
     </div>
     <div id="f-credit-wrap" style="display:none;background:var(--cream);border-radius:8px;padding:12px 14px;margin-bottom:13px;">
       <p style="font-size:11px;color:var(--ink-soft);margin:0;">Valor fica registado como saldo em aberto de <strong>${client?client.name:'—'}</strong>. Pode ser liquidado a qualquer momento em Contabilidade → Parcelamentos.</p>
+    </div>
+    <div id="f-creditfull-wrap" style="display:none;background:var(--cream);border-radius:8px;padding:12px 14px;margin-bottom:13px;">
+      <div class="field" style="margin-bottom:${isAdmin()?'0':'10px'};"><label>Data combinada para pagamento integral</label><input type="date" id="f-creditfull-date" value="${addDays(today(),30)}"></div>
+      ${!isAdmin()? `<div class="field" style="margin-bottom:0;"><label>Autorização — PIN do Administrador</label><input type="password" id="f-creditfull-adminpin" maxlength="4" inputmode="numeric"></div>` : ''}
+      <p style="font-size:11px;color:var(--ink-soft);margin:8px 0 0;">Nenhum valor é cobrado agora — o cliente paga o total combinado numa única data. Requer autorização de um Administrador. Aparece no Dashboard como parcela a cobrar quando faltarem 3 dias ou menos.</p>
     </div>
     <div class="field"><label>Profissional (comissão)</label><select id="f-payprof"><option value="">—</option>${DB.professionals.filter(p=>p.active).map(p=>`<option value="${p.id}">${p.name}</option>`).join('')}</select></div>
     <div class="field"><label>Documento a emitir</label><select id="f-doctype"><option value="Fatura-Recibo">Fatura-Recibo</option><option value="Fatura">Fatura</option><option value="Recibo">Recibo</option></select></div>
@@ -2235,6 +2244,7 @@ function togglePayType(){
   document.getElementById('f-immediate-wrap').style.display = t==='imediato' ? 'block':'none';
   document.getElementById('f-installment-wrap').style.display = t==='Pagamento Parcelado' ? 'block':'none';
   document.getElementById('f-credit-wrap').style.display = t==='Crédito (Super Cliente)' ? 'block':'none';
+  document.getElementById('f-creditfull-wrap').style.display = t==='Venda a Crédito' ? 'block':'none';
   renderPaymentSplit();
 }
 function addPaymentLine(){
@@ -2323,9 +2333,25 @@ function finalizeSale(){
     if(!(client && client.superClient)){ toast('Selecione um cliente marcado como Super Cliente para usar Crédito.','bad'); return; }
     payments = remainder>0 ? [{method:paytype, amount:remainder}] : [];
     installments = remainder>0 ? buildInstallments(paytype, remainder) : [];
-  } else { // Pagamento Parcelado
+  } else if(paytype==='Venda a Crédito'){
+    if(!isAdmin()){
+      const authPinEl = document.getElementById('f-creditfull-adminpin');
+      const authPin = authPinEl ? authPinEl.value.trim() : '';
+      const authorizedBy = DB.users.find(u=>u.role==='Administrador' && u.pin===authPin);
+      if(!authorizedBy){ toast('PIN de Administrador inválido — esta venda a crédito requer autorização.','bad'); return; }
+    }
+    const creditDueDate = document.getElementById('f-creditfull-date').value || addDays(today(),30);
     payments = remainder>0 ? [{method:paytype, amount:remainder}] : [];
-    installments = remainder>0 ? buildInstallments(paytype, remainder) : [];
+    installments = remainder>0 ? [{id:uid(), n:1, of:1, amount:remainder, dueDate:creditDueDate, status:'pendente', paidDate:null}] : [];
+  } else { // Pagamento Parcelado
+    const entradaEl = document.getElementById('f-installment-entrada');
+    const entrada = entradaEl ? Math.min(remainder, Math.max(0, Number(entradaEl.value)||0)) : 0;
+    const entradaMethod = document.getElementById('f-installment-entrada-method')?.value || 'Numerário';
+    const toInstall = Math.max(0, remainder - entrada);
+    payments = [];
+    if(entrada>0) payments.push({method:entradaMethod, amount:entrada});
+    if(toInstall>0) payments.push({method:paytype, amount:toInstall});
+    installments = toInstall>0 ? buildInstallments(paytype, toInstall) : [];
   }
   _finalizingSale = true;
 
@@ -2742,6 +2768,23 @@ RENDERERS.caixa = function(el){
       <h3 style="margin-top:0;font-size:14px;">Totais por método de pagamento (vendas)</h3>
       ${PAY_METHODS.map(m=>`<div style="display:flex;justify-content:space-between;font-size:13px;padding:6px 0;border-bottom:1px solid var(--line);"><span>${m}</span><strong>${fmt(b.byMethodSales[m]||0)}</strong></div>`).join('')}
     </div>
+    ${(()=>{
+      const pendingSales = b.sessionSales.filter(s=> (s.installments||[]).some(i=>i.status==='pendente'));
+      if(!pendingSales.length) return '';
+      return `<div class="panel">
+        <h3 style="margin-top:0;font-size:14px;">📝 Vendas com parcela em aberto (registadas nesta sessão)</h3>
+        <p style="font-size:11px;color:var(--ink-soft);margin-top:-4px;">Estas vendas já deram baixa no stock, mas o valor da(s) parcela(s) pendente(s) ainda não entrou no caixa — só entra quando for marcada como paga em Contabilidade → Parcelamentos.</p>
+        ${pendingSales.map(s=>{
+          const nextPending = [...s.installments].filter(i=>i.status==='pendente').sort((a,b2)=>a.dueDate.localeCompare(b2.dueDate))[0];
+          const isCredit = s.paymentMethod==='Crédito (Super Cliente)';
+          const isFullCredit = s.paymentMethod==='Venda a Crédito';
+          const kind = isCredit? 'crédito (Super Cliente)' : (isFullCredit? 'venda a crédito' : 'parcela');
+          return `<div style="font-size:12.5px;padding:7px 0;border-bottom:1px solid var(--line);">
+            É um(a) ${kind} da venda de <strong>${saleItemsSummary(s)}</strong> — fatura Nº ${String(s.invoice).padStart(5,'0')}${s.clientId?` (${clientName(s.clientId)})`:''} — falta cobrar <strong>${fmt(nextPending.amount)}</strong>, vencimento ${fmtDate(nextPending.dueDate)}.
+          </div>`;
+        }).join('')}
+      </div>`;
+    })()}
     <div class="section-head"><div></div><div class="actions"><button class="btn" onclick="openWithdrawalModal()">${ic('box',13)} Registar retirada de caixa</button></div></div>
     <div class="panel">
       <h3 style="margin-top:0;font-size:14px;">Fechar caixa</h3>
@@ -3389,11 +3432,16 @@ function deletePettyFund(id){
     save(); toast('Fundo eliminado.','bad'); navigate('contabilidade');
   });
 }
+function saleItemsSummary(sale){
+  return sale.items.map(i=>`${i.qty}x ${i.name}`).join(', ');
+}
 function renderParcelamentos(el){
   const rows = [];
   DB.sales.forEach(s=>{
     (s.installments||[]).forEach(inst=>{
-      rows.push({sale:s, inst, isCredit: s.paymentMethod==='Crédito (Super Cliente)'});
+      const isCredit = s.paymentMethod==='Crédito (Super Cliente)';
+      const isFullCredit = s.paymentMethod==='Venda a Crédito';
+      rows.push({sale:s, inst, isCredit, isFullCredit});
     });
   });
   rows.sort((a,b)=> (a.inst.status===b.inst.status?0:(a.inst.status==='pendente'?-1:1)) || a.inst.dueDate.localeCompare(b.inst.dueDate));
@@ -3407,20 +3455,22 @@ function renderParcelamentos(el){
       <div class="kpi-card"><div class="label">Saldo em crédito (Super Clientes)</div><div class="value">${fmt(creditPending)}</div></div>
     </div>
     <div class="table-wrap">
-      <table><thead><tr><th>Cliente</th><th>Venda Nº</th><th>Tipo</th><th>Vencimento</th><th>Valor</th><th>Estado</th><th></th></tr></thead>
+      <table><thead><tr><th>Cliente</th><th>Venda Nº</th><th>Itens</th><th>Tipo</th><th>Vencimento</th><th>Valor</th><th>Estado</th><th></th></tr></thead>
       <tbody>
-        ${rows.map(({sale,inst,isCredit})=>{
+        ${rows.map(({sale,inst,isCredit,isFullCredit})=>{
           const overdue = inst.status==='pendente' && inst.dueDate<today();
+          const tipoLabel = isCredit? `<span class="tag tag-good">Crédito</span>` : (isFullCredit? `<span class="tag tag-neutral">Venda a Crédito</span>` : `Parcela ${inst.n}/${inst.of}`);
           return `<tr>
             <td>${sale.clientId? clientName(sale.clientId) : 'Cliente avulso'}</td>
             <td>${String(sale.invoice).padStart(5,'0')}</td>
-            <td>${isCredit? `<span class="tag tag-good">Crédito</span>` : `Parcela ${inst.n}/${inst.of}`}</td>
+            <td style="font-size:11.5px;color:var(--ink-soft);">${saleItemsSummary(sale)}</td>
+            <td>${tipoLabel}</td>
             <td>${fmtDate(inst.dueDate)}${overdue?` <span class="tag tag-bad">Atrasada</span>`:''}</td>
             <td><strong>${fmt(inst.amount)}</strong></td>
             <td>${inst.status==='pago'? `<span class="tag tag-good">${isCredit?'Liquidado':'Paga'} ${inst.paidDate?fmtDate(inst.paidDate):''}</span>` : `<span class="tag tag-warn">Pendente</span>`}</td>
             <td>${inst.status==='pendente'? `<button class="btn btn-sm" onclick="markInstallmentPaid('${sale.id}','${inst.id}')">${isCredit?'Marcar como liquidado':'Marcar como paga'}</button>` : ''}</td>
           </tr>`;
-        }).join('') || `<tr class="empty-row"><td colspan="7">Sem parcelamentos ou créditos registados.</td></tr>`}
+        }).join('') || `<tr class="empty-row"><td colspan="8">Sem parcelamentos ou créditos registados.</td></tr>`}
       </tbody></table>
     </div>
   `;
@@ -3441,7 +3491,15 @@ function confirmInstallmentPaid(saleId, instId){
   const method = document.getElementById('ip-method').value;
   inst.status='pago'; inst.paidDate=today();
   const openSession = DB.cashSessions.find(c=>c.status==='aberto');
-  DB.cashMovements.push({id:uid(), date:today(), time:nowTime(), type:'sinal', method, amount:inst.amount, cashSessionId: openSession?openSession.id:null, relatedOrderId:null, relatedClientId:sale.clientId||null, description:'Recebimento de parcela/crédito — venda Nº '+String(sale.invoice).padStart(5,'0'), createdBy:session?session.name:''});
+  const invoiceNo = String(sale.invoice).padStart(5,'0');
+  const isCredit = sale.paymentMethod==='Crédito (Super Cliente)';
+  const isFullCredit = sale.paymentMethod==='Venda a Crédito';
+  const desc = isCredit
+    ? `Cumprimento da fatura Nº ${invoiceNo} — liquidação de crédito (${saleItemsSummary(sale)})`
+    : (isFullCredit
+      ? `Cumprimento da fatura Nº ${invoiceNo} — venda a crédito (${saleItemsSummary(sale)})`
+      : `Cumprimento da fatura Nº ${invoiceNo} — parcela ${inst.n}/${inst.of} (${saleItemsSummary(sale)})`);
+  DB.cashMovements.push({id:uid(), date:today(), time:nowTime(), type:'sinal', method, amount:inst.amount, cashSessionId: openSession?openSession.id:null, relatedOrderId:null, relatedClientId:sale.clientId||null, description:desc, createdBy:session?session.name:''});
   save(); closeModal();
   toast(openSession? 'Parcela marcada como paga — refletida no caixa de hoje.' : 'Parcela marcada como paga (não há caixa aberto, por isso não entrou em nenhuma sessão).');
   navigate('contabilidade');

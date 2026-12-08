@@ -2213,15 +2213,16 @@ function openCheckoutModal(){
     </div>
     <div id="f-installment-wrap" style="display:none;background:var(--cream);border-radius:8px;padding:12px 14px;margin-bottom:13px;">
       <div class="field-row cols-2">
-        <div class="field" style="margin-bottom:8px;"><label>Valor de entrada (opcional, MT)</label><input type="number" id="f-installment-entrada" value="0" oninput="renderPaymentSplit()"></div>
-        <div class="field" style="margin-bottom:8px;"><label>Método da entrada</label><select id="f-installment-entrada-method">${IMMEDIATE_METHODS.map(m=>`<option>${m}</option>`).join('')}</select></div>
+        <div class="field" style="margin-bottom:8px;"><label>Valor pago agora (nesta parcela, MT)</label><input type="number" id="f-installment-entrada" value="0" oninput="renderPaymentSplit()"></div>
+        <div class="field" style="margin-bottom:8px;"><label>Método do pagamento de hoje</label><select id="f-installment-entrada-method" onchange="renderPaymentSplit()">${IMMEDIATE_METHODS.map(m=>`<option>${m}</option>`).join('')}</select></div>
       </div>
+      <div id="installment-summary" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:12.5px;line-height:1.7;"></div>
       <div class="field-row cols-2">
-        <div class="field" style="margin-bottom:8px;"><label>Nº de parcelas (do restante)</label><input type="number" id="f-installments" value="2" min="2" max="24"></div>
-        <div class="field" style="margin-bottom:8px;"><label>Intervalo (dias)</label><input type="number" id="f-installmentgap" value="30"></div>
+        <div class="field" style="margin-bottom:8px;"><label>Nº de parcelas (do valor em aberto)</label><input type="number" id="f-installments" value="2" min="2" max="24" oninput="renderPaymentSplit()"></div>
+        <div class="field" style="margin-bottom:8px;"><label>Intervalo entre parcelas (dias)</label><input type="number" id="f-installmentgap" value="30" oninput="renderPaymentSplit()"></div>
       </div>
-      <div class="field" style="margin-bottom:0;"><label>Data da 1ª parcela</label><input type="date" id="f-installmentstart" value="${today()}"></div>
-      <p style="font-size:11px;color:var(--ink-soft);margin:8px 0 0;">Se o cliente deixar uma entrada agora, esse valor entra no caixa de hoje; o restante fica dividido nas parcelas, registadas como pendentes e marcáveis como pagas em Contabilidade → Parcelamentos — aparecem também no Dashboard quando faltarem 3 dias ou menos para vencer.</p>
+      <div class="field" style="margin-bottom:0;"><label>Data da próxima parcela</label><input type="date" id="f-installmentstart" value="${addDays(today(),30)}" oninput="renderPaymentSplit()"></div>
+      <p style="font-size:11px;color:var(--ink-soft);margin:8px 0 0;">O valor pago agora entra já no caixa de hoje. O valor em aberto fica dividido nas parcelas seguintes, visível em Contabilidade → Parcelamentos e, a partir de 3 dias antes do vencimento, também no Dashboard.</p>
     </div>
     <div id="f-credit-wrap" style="display:none;background:var(--cream);border-radius:8px;padding:12px 14px;margin-bottom:13px;">
       <p style="font-size:11px;color:var(--ink-soft);margin:0;">Valor fica registado como saldo em aberto de <strong>${client?client.name:'—'}</strong>. Pode ser liquidado a qualquer momento em Contabilidade → Parcelamentos.</p>
@@ -2277,6 +2278,26 @@ function renderPaymentSplit(){
     remainingEl.textContent = fmt(left);
     remainingEl.style.color = Math.abs(left)<0.01 ? 'var(--good)' : (left<0 ? 'var(--bad)' : 'var(--ink)');
   }
+  const instSummaryEl = document.getElementById('installment-summary');
+  if(instSummaryEl){
+    const entradaEl = document.getElementById('f-installment-entrada');
+    const entrada = Math.min(remainder, Math.max(0, Number(entradaEl?.value)||0));
+    const toInstall = Math.max(0, remainder-entrada);
+    const n = Math.max(2, Number(document.getElementById('f-installments')?.value)||2);
+    const gap = Number(document.getElementById('f-installmentgap')?.value)||30;
+    const start = document.getElementById('f-installmentstart')?.value || today();
+    const perInstallment = toInstall>0 ? toInstall/n : 0;
+    let lines = [];
+    lines.push(`<div style="display:flex;justify-content:space-between;"><span>Total a pagar</span><strong>${fmt(remainder)}</strong></div>`);
+    lines.push(`<div style="display:flex;justify-content:space-between;color:${entrada>0?'var(--good)':'var(--ink-soft)'};"><span>Pago agora (entra no caixa de hoje)</span><strong>${fmt(entrada)}</strong></div>`);
+    if(toInstall>0){
+      lines.push(`<div style="display:flex;justify-content:space-between;font-weight:700;border-top:1px solid var(--line);padding-top:6px;margin-top:2px;"><span>Fica em aberto</span><span>${fmt(toInstall)}</span></div>`);
+      lines.push(`<div style="font-size:11.5px;color:var(--ink-soft);">Dividido em ${n} parcela(s) de ${fmt(perInstallment)}, a cada ${gap} dia(s), a partir de ${fmtDate(start)}.</div>`);
+    } else {
+      lines.push(`<div style="color:var(--good);font-weight:700;">Nada fica em aberto — pago na totalidade agora.</div>`);
+    }
+    instSummaryEl.innerHTML = lines.join('');
+  }
 }
 function buildInstallments(paymentMethod, total){
   let installments = [];
@@ -2295,6 +2316,9 @@ function buildInstallments(paymentMethod, total){
     }
   } else if(paymentMethod==='Crédito (Super Cliente)'){
     installments.push({id:uid(), n:1, of:1, amount:total, dueDate:today(), status:'pendente', paidDate:null});
+  } else if(paymentMethod==='Venda a Crédito'){
+    const dueDate = document.getElementById('f-creditfull-date')?.value || addDays(today(),30);
+    installments.push({id:uid(), n:1, of:1, amount:total, dueDate, status:'pendente', paidDate:null});
   }
   return installments;
 }
@@ -3007,6 +3031,10 @@ function openEditSaleModal(id){
     <div id="f-credit-wrap" style="display:none;background:var(--cream);border-radius:8px;padding:12px 14px;margin-bottom:13px;">
       <p style="font-size:11px;color:var(--ink-soft);margin:0;">Valor fica registado como saldo em aberto do cliente.</p>
     </div>
+    <div id="f-creditfull-wrap" style="display:none;background:var(--cream);border-radius:8px;padding:12px 14px;margin-bottom:13px;">
+      <div class="field" style="margin-bottom:${isAdmin()?'0':'10px'};"><label>Data combinada para pagamento integral</label><input type="date" id="f-creditfull-date" value="${sale.installments&&sale.installments[0]?sale.installments[0].dueDate:addDays(today(),30)}"></div>
+      ${!isAdmin()? `<div class="field" style="margin-bottom:0;"><label>Autorização — PIN do Administrador</label><input type="password" id="f-creditfull-adminpin" maxlength="4" inputmode="numeric"></div>` : ''}
+    </div>
     <div class="field"><label>Profissional (comissão)</label><select id="ef-prof"><option value="">—</option>${DB.professionals.filter(p=>p.active).map(p=>`<option value="${p.id}" ${sale.professionalId===p.id?'selected':''}>${p.name}</option>`).join('')}</select></div>
     <div style="display:flex;justify-content:space-between;font-size:18px;font-weight:700;font-family:'Fraunces',serif;border-top:1px solid var(--line);padding-top:12px;margin-top:8px;">
       <span>Total</span><span id="edit-total">${fmt(sale.total)}</span>
@@ -3019,6 +3047,7 @@ function toggleEditInstallmentFields(){
   const method = document.getElementById('f-paymethod').value;
   document.getElementById('f-installment-wrap').style.display = method==='Pagamento Parcelado' ? 'block':'none';
   document.getElementById('f-credit-wrap').style.display = method==='Crédito (Super Cliente)' ? 'block':'none';
+  document.getElementById('f-creditfull-wrap').style.display = method==='Venda a Crédito' ? 'block':'none';
 }
 function editCartTotal(){ return editCart.reduce((a,i)=>a+i.price*i.qty,0); }
 function renderEditCartItems(){
@@ -3097,6 +3126,12 @@ function saveEditedSale(){
 
   if(paymentMethod==='Crédito (Super Cliente)' && !(client && client.superClient)){
     toast('Selecione um cliente marcado como Super Cliente para usar Crédito.','bad'); return;
+  }
+  if(paymentMethod==='Venda a Crédito' && !isAdmin()){
+    const authPinEl = document.getElementById('f-creditfull-adminpin');
+    const authPin = authPinEl ? authPinEl.value.trim() : '';
+    const authorizedBy = DB.users.find(u=>u.role==='Administrador' && u.pin===authPin);
+    if(!authorizedBy){ toast('PIN de Administrador inválido — esta venda a crédito requer autorização.','bad'); return; }
   }
 
   // reconcile stock: restore what the original sale had deducted, then deduct what the corrected sale needs

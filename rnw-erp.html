@@ -4196,7 +4196,16 @@ function setupPWA(){
     document.head.appendChild(touchIcon);
 
     if('serviceWorker' in navigator){
-      navigator.serviceWorker.register('sw.js').catch(()=>{});
+      // updateViaCache:'none' obriga o navegador a ir sempre à rede para
+      // verificar se o PRÓPRIO sw.js mudou, ignorando o cache HTTP normal —
+      // sem isto, o GitHub Pages manda um Cache-Control que podia deixar o
+      // navegador a usar uma cópia antiga do sw.js (e por consequência da
+      // app toda) durante vários minutos depois de uma atualização ter sido
+      // mesmo publicada, dando a sensação de "dois sistemas diferentes"
+      // entre aparelhos que atualizaram em momentos ligeiramente diferentes.
+      navigator.serviceWorker.register('sw.js', {updateViaCache:'none'}).then(reg=>{
+        reg.update().catch(()=>{});
+      }).catch(()=>{});
     }
   }catch(e){ /* PWA setup is a progressive enhancement; app still works fully offline via localStorage */ }
 }

@@ -3976,82 +3976,29 @@ function finishSetup(){
   toast('Sistema criado. Inicie sessão com o PIN que definiu.');
 }
 
-/* -------- PWA: installable app icon + offline shell caching -------- */
+/* -------- PWA: installable app icon + offline shell caching --------
+   IMPORTANTE: os browsers só aceitam registar um service worker a partir
+   de um ficheiro .js real servido por http(s) — nunca a partir de código
+   gerado dentro da própria página (blob:). A versão anterior tentava
+   registar o service worker a partir de um blob:, o que falha sempre,
+   silenciosamente, e é a razão real pela qual a opção "Instalar" nunca
+   aparecia. Por isso o manifesto e o service worker passam a vir de
+   ficheiros próprios (manifest.webmanifest, sw.js, icon-192.png,
+   icon-512.png) publicados ao lado de index.html no GitHub. */
 function setupPWA(){
   try{
-    // Web App Manifest (built in-memory so the app stays a single file).
-    // Icons are proper square PNGs (192 e 512) gerados a partir do logo —
-    // um ícone com o tamanho declarado a não bater certo com o tamanho real
-    // é o suficiente para o Chrome recusar silenciosamente a opção "Instalar".
-    const manifest = {
-      name: 'RENW Skin Renewal — Gestão',
-      short_name: 'RENW Gestão',
-      start_url: './',
-      display: 'standalone',
-      background_color: '#EDE7DD',
-      theme_color: '#B9AD9C',
-      icons: [
-        { src: ICON_192_B64, sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
-        { src: ICON_512_B64, sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
-      ],
-    };
-    const manifestBlob = new Blob([JSON.stringify(manifest)], {type:'application/manifest+json'});
     const link = document.createElement('link');
     link.rel = 'manifest';
-    link.href = URL.createObjectURL(manifestBlob);
+    link.href = 'manifest.webmanifest';
     document.head.appendChild(link);
 
-    // Apple touch icon
     const touchIcon = document.createElement('link');
     touchIcon.rel = 'apple-touch-icon';
-    touchIcon.href = ICON_512_B64;
+    touchIcon.href = 'icon-512.png';
     document.head.appendChild(touchIcon);
 
-    // Service worker: instalável + funciona offline, mas NUNCA serve uma
-    // cópia antiga da própria página quando há rede. A versão anterior
-    // devolvia sempre a página em cache primeiro (mesmo com internet) e só
-    // atualizava o cache em segundo plano — por isso uma correção publicada
-    // no GitHub podia continuar a não aparecer, e bugs já corrigidos
-    // "voltavam". Agora o pedido da própria página vai sempre à rede
-    // primeiro; o cache só entra em jogo quando não há mesmo ligação.
     if('serviceWorker' in navigator){
-      const swCode = `
-        const CACHE = 'rnw-erp-shell-v2';
-        self.addEventListener('install', e => { self.skipWaiting(); });
-        self.addEventListener('activate', e => {
-          e.waitUntil(
-            caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
-          );
-          self.clients.claim();
-        });
-        self.addEventListener('fetch', e => {
-          if(e.request.method !== 'GET') return;
-          const isPage = e.request.mode === 'navigate' || (e.request.destination === 'document');
-          if(isPage){
-            // A página (HTML/JS da app): sempre a versão mais recente da rede
-            // quando possível; só usa o cache se estiver mesmo offline.
-            e.respondWith(
-              fetch(e.request).then(res => {
-                if(res && res.ok) caches.open(CACHE).then(c => c.put(e.request, res.clone()));
-                return res;
-              }).catch(() => caches.match(e.request))
-            );
-            return;
-          }
-          // Outros pedidos (tipografia, SDK do Firebase): recursos estáticos
-          // e versionados, estes sim podem vir do cache primeiro.
-          e.respondWith(
-            caches.open(CACHE).then(cache =>
-              cache.match(e.request).then(cached => {
-                const network = fetch(e.request).then(res => { if(res && res.ok) cache.put(e.request, res.clone()); return res; }).catch(()=>cached);
-                return cached || network;
-              })
-            )
-          );
-        });
-      `;
-      const swBlob = new Blob([swCode], {type:'application/javascript'});
-      navigator.serviceWorker.register(URL.createObjectURL(swBlob)).catch(()=>{});
+      navigator.serviceWorker.register('sw.js').catch(()=>{});
     }
   }catch(e){ /* PWA setup is a progressive enhancement; app still works fully offline via localStorage */ }
 }

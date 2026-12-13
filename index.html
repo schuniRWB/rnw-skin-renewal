@@ -467,6 +467,11 @@ function parseExpenseSource(src){
   if(m) return {origin:m[1], form:m[2]};
   return {origin:'Outro', form:null};
 }
+// Identificador simples da versão instalada, para comparar entre
+// computadores em Configurações → "Diagnóstico de sincronização" — quando
+// dois aparelhos mostram uma versão diferente, um deles ainda não recebeu a
+// atualização (não é um novo bug). Atualizar a cada entrega.
+const APP_BUILD = '2026-12-13 18:55 — correção de faturas duplicadas';
 const PRODUCT_CATS = ['Pele','Cabelo','Corpo','Suplementação'];
 const COST_CURRENCIES = {MT:'MT — Metical', EUR:'EUR — Euro', USD:'USD — Dólar americano', ZAR:'ZAR — Rand sul-africano'};
 const SERVICE_CATS_DEFAULT = ['Depilação a Laser','Microagulhamento','Limpeza de Pele'];
@@ -839,6 +844,36 @@ function mergeIdArray(baseVal, otherVal){
   });
   return result;
 }
+// O número da fatura/recibo vem de um contador simples (DB.settings.nextInvoice)
+// que cada aparelho incrementa localmente. Se duas vendas forem finalizadas em
+// dois aparelhos diferentes antes de sincronizarem entre si, ambas podem
+// nascer com o MESMO número — o merge por id (mergeIdArray) não apanha isto,
+// porque são dois registos com ids diferentes, cada um perfeitamente válido
+// por si. Por isso, depois de fundir as vendas, verificamos sempre se há
+// números de fatura repetidos: a venda mais antiga (pelo carimbo _mt) mantém
+// o número que já tinha (é a que mais provavelmente já foi impressa/entregue
+// ao cliente), e a(s) mais recente(s) recebem o próximo número livre.
+function dedupeInvoiceNumbers(sales, settings){
+  if(!Array.isArray(sales) || !sales.length) return;
+  const groups = new Map();
+  sales.forEach(s=>{
+    if(!s || s.invoice==null) return;
+    if(!groups.has(s.invoice)) groups.set(s.invoice, []);
+    groups.get(s.invoice).push(s);
+  });
+  let maxInvoice = sales.reduce((m,s)=> Math.max(m, s && s.invoice || 0), 0);
+  groups.forEach(group=>{
+    if(group.length<=1) return;
+    group.sort((a,b)=>(a._mt||0)-(b._mt||0));
+    for(let i=1;i<group.length;i++){
+      maxInvoice++;
+      group[i].invoice = maxInvoice;
+    }
+  });
+  if(settings && (settings.nextInvoice==null || settings.nextInvoice<=maxInvoice)){
+    settings.nextInvoice = maxInvoice+1;
+  }
+}
 function mergeDB(localDB, remoteDB){
   if(!localDB) return remoteDB;
   if(!remoteDB) return localDB;
@@ -865,6 +900,10 @@ function mergeDB(localDB, remoteDB){
     }
     if(idArray){ merged[key] = mergeIdArray(baseVal, otherVal); }
   });
+  if(Array.isArray(merged.sales) && merged.settings){
+    merged.settings = {...merged.settings};
+    dedupeInvoiceNumbers(merged.sales, merged.settings);
+  }
   merged._lastModified = Math.max(localDB._lastModified||0, remoteDB._lastModified||0);
   merged.financialResetAt = resetAt;
   return merged;
@@ -3977,6 +4016,18 @@ function deleteExpense(id){
    ========================================================================= */
 RENDERERS.config = function(el){
   el.innerHTML = `
+    <div class="panel" style="max-width:480px;border-color:var(--good);">
+      <h3 style="margin-top:0;font-size:14px;">Diagnóstico de sincronização</h3>
+      <p style="font-size:12px;color:var(--ink-soft);margin:0 0 8px;">Compare este painel entre os computadores — se mostrarem uma "Versão instalada" diferente, ou números bem diferentes de vendas/clientes, é sinal de que um deles ainda não atualizou ou ainda não sincronizou, e não de um novo erro.</p>
+      <table style="width:100%;font-size:12.5px;border-collapse:collapse;">
+        <tr><td style="padding:3px 0;color:var(--ink-soft);">Versão instalada</td><td style="padding:3px 0;text-align:right;font-weight:600;">${APP_BUILD}</td></tr>
+        <tr><td style="padding:3px 0;color:var(--ink-soft);">Última gravação neste aparelho</td><td style="padding:3px 0;text-align:right;">${DB._lastModified ? new Date(DB._lastModified).toLocaleString('pt-PT') : '—'}</td></tr>
+        <tr><td style="padding:3px 0;color:var(--ink-soft);">Vendas registadas</td><td style="padding:3px 0;text-align:right;font-weight:600;">${DB.sales.length}</td></tr>
+        <tr><td style="padding:3px 0;color:var(--ink-soft);">Clientes</td><td style="padding:3px 0;text-align:right;">${DB.clients.length}</td></tr>
+        <tr><td style="padding:3px 0;color:var(--ink-soft);">Produtos</td><td style="padding:3px 0;text-align:right;">${DB.products.length}</td></tr>
+        <tr><td style="padding:3px 0;color:var(--ink-soft);">Agendamentos</td><td style="padding:3px 0;text-align:right;">${DB.appointments.length}</td></tr>
+      </table>
+    </div>
     <div class="panel" style="max-width:480px;">
       <h3 style="margin-top:0;font-size:14px;">Dados da empresa</h3>
       <div class="field"><label>Nome</label><input id="f-company" value="${DB.settings.companyName}"></div>

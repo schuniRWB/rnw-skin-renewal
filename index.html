@@ -402,7 +402,7 @@ const NAV = [
 
 /* Which pages each profile can access. Administrador always has full access. */
 const ROLE_ACCESS = {
-  'Administrador': ['dashboard','agenda','vendas','encomendas','caixa','clientes','servicos','produtos','estoque','compras','fornecedores','profissionais','relatorios','contabilidade','usuarios','config'],
+  'Administrador': ['dashboard','agenda','vendas','encomendas','caixa','clientes','servicos','produtos','estoque','compras','fornecedores','profissionais','relatorios','contabilidade','usuarios','config','precosmassa'],
   'Recepção': ['dashboard','agenda','vendas','encomendas','caixa','clientes'],
   'Esteticista': ['dashboard','agenda','clientes'],
 };
@@ -1021,7 +1021,7 @@ function buildNav(){
     document.getElementById('sidebar-backdrop').classList.remove('show');
   }));
 }
-const PAGE_TITLES = {dashboard:'Painel',agenda:'Agenda',vendas:'Vendas / Ponto de Venda',encomendas:'Encomendas de Clientes',caixa:'Caixa',clientes:'Clientes',servicos:'Serviços',produtos:'Produtos',estoque:'Estoque',compras:'Compras a Fornecedores',fornecedores:'Fornecedores',profissionais:'Profissionais',relatorios:'Relatórios',contabilidade:'Contabilidade',usuarios:'Utilizadores',config:'Configurações'};
+const PAGE_TITLES = {dashboard:'Painel',agenda:'Agenda',vendas:'Vendas / Ponto de Venda',encomendas:'Encomendas de Clientes',caixa:'Caixa',clientes:'Clientes',servicos:'Serviços',produtos:'Produtos',estoque:'Estoque',compras:'Compras a Fornecedores',fornecedores:'Fornecedores',profissionais:'Profissionais',relatorios:'Relatórios',contabilidade:'Contabilidade',usuarios:'Utilizadores',config:'Configurações',precosmassa:'Editar preços em massa'};
 const RENDERERS = {};
 function navigate(page){
   if(!canAccess(page)){ page = 'dashboard'; }
@@ -1312,6 +1312,63 @@ function deleteAppointment(id){
 }
 
 /* =========================================================================
+   EDITAR PREÇOS EM MASSA — recuperação rápida depois de preços perdidos
+   (ou simplesmente para rever/ajustar todos de uma vez), sem ter de abrir
+   produto a produto / serviço a serviço.
+   ========================================================================= */
+RENDERERS.precosmassa = function(el){
+  const prodList = [...DB.products].sort((a,b)=>a.name.localeCompare(b.name,'pt'));
+  const servList = [...DB.services].sort((a,b)=>a.name.localeCompare(b.name,'pt'));
+  el.innerHTML = `
+    <p style="color:var(--ink-soft);max-width:640px;margin:0 0 16px;">Reveja e corrija aqui os preços de todos os produtos e serviços de uma só vez. Nada é gravado até clicar em "Guardar todos", no final da página.</p>
+    <div class="section-head"><h3 style="margin:0;">Produtos</h3></div>
+    <div class="table-wrap">
+      <table><thead><tr><th>Produto</th><th>Categoria</th><th>Preço venda (MT)</th><th>Custo (MT)</th></tr></thead>
+      <tbody>
+        ${prodList.map(p=>`<tr>
+          <td><strong>${p.name}</strong></td>
+          <td>${p.category}</td>
+          <td><input type="number" step="0.01" min="0" data-bulk-product-price="${p.id}" value="${p.price}" style="max-width:140px;"></td>
+          <td><input type="number" step="0.01" min="0" data-bulk-product-cost="${p.id}" value="${p.cost}" style="max-width:140px;"></td>
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="4">Nenhum produto cadastrado.</td></tr>`}
+      </tbody></table>
+    </div>
+    <div class="section-head" style="margin-top:24px;"><h3 style="margin:0;">Serviços</h3></div>
+    <div class="table-wrap">
+      <table><thead><tr><th>Serviço</th><th>Categoria</th><th>Preço (MT)</th></tr></thead>
+      <tbody>
+        ${servList.map(s=>`<tr>
+          <td><strong>${s.name}</strong>${s.type==='pacote'?` <span class="tag tag-warn" style="font-size:10px;">Pacote · ${s.packageSessions}x</span>`:''}</td>
+          <td>${s.category}</td>
+          <td><input type="number" step="0.01" min="0" data-bulk-service-price="${s.id}" data-bulk-service-field="${s.type==='pacote'?'packagePrice':'price'}" value="${s.type==='pacote'?s.packagePrice:s.price}" style="max-width:140px;"></td>
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="3">Nenhum serviço cadastrado.</td></tr>`}
+      </tbody></table>
+    </div>
+    <div style="margin-top:22px;display:flex;gap:10px;">
+      <button class="btn btn-bronze" onclick="saveBulkPrices()">${ic('coin',14)} Guardar todos</button>
+      <button class="btn" onclick="navigate('produtos')">Cancelar</button>
+    </div>
+  `;
+};
+function saveBulkPrices(){
+  document.querySelectorAll('[data-bulk-product-price]').forEach(inp=>{
+    const p = DB.products.find(x=>x.id===inp.dataset.bulkProductPrice);
+    if(p) p.price = Number(inp.value)||0;
+  });
+  document.querySelectorAll('[data-bulk-product-cost]').forEach(inp=>{
+    const p = DB.products.find(x=>x.id===inp.dataset.bulkProductCost);
+    if(p) p.cost = Number(inp.value)||0;
+  });
+  document.querySelectorAll('[data-bulk-service-price]').forEach(inp=>{
+    const s = DB.services.find(x=>x.id===inp.dataset.bulkServicePrice);
+    if(s){ s[inp.dataset.bulkServiceField] = Number(inp.value)||0; }
+  });
+  save();
+  toast('Preços atualizados.');
+  navigate('produtos');
+}
+
+/* =========================================================================
    CLIENTES
    ========================================================================= */
 let clienteSearch = '';
@@ -1433,7 +1490,7 @@ RENDERERS.servicos = function(el){
     <div class="pill-tabs">${cats.map(c=>`<button class="pill-tab ${c===servicoCat?'active':''}" onclick="servicoCat='${c}';navigate('servicos')">${c}</button>`).join('')}</div>
     <div class="section-head">
       ${searchBoxHTML('servico-search-input', servicoSearch, 'Pesquisar serviço pelo nome...', 'servicoSearch', 'servicos')}
-      <div class="actions"><button class="btn" onclick="openCategoryModal()">${ic('layers',14)} Gerir categorias</button><button class="btn btn-bronze" onclick="openServiceModal()">${ic('plus',14)} Novo serviço</button></div>
+      <div class="actions">${isAdmin()?`<button class="btn" onclick="navigate('precosmassa')">${ic('coin',14)} Editar preços em massa</button>`:''}<button class="btn" onclick="openCategoryModal()">${ic('layers',14)} Gerir categorias</button><button class="btn btn-bronze" onclick="openServiceModal()">${ic('plus',14)} Novo serviço</button></div>
     </div>
     <div class="table-wrap">
       <table><thead><tr><th>Serviço</th><th>Categoria</th><th>Tipo</th><th>Duração</th><th>Preço</th><th>Consumíveis</th><th></th></tr></thead>
@@ -1619,7 +1676,7 @@ RENDERERS.produtos = function(el){
     <div class="pill-tabs">${cats.map(c=>`<button class="pill-tab ${c===produtoCat?'active':''}" onclick="produtoCat='${c}';navigate('produtos')">${c}</button>`).join('')}</div>
     <div class="section-head">
       ${searchBoxHTML('produto-search-input', produtoSearch, 'Pesquisar produto pelo nome...', 'produtoSearch', 'produtos')}
-      <div class="actions"><button class="btn btn-bronze" onclick="openProductModal()">${ic('plus',14)} Novo produto</button></div>
+      <div class="actions">${isAdmin()?`<button class="btn" onclick="navigate('precosmassa')">${ic('coin',14)} Editar preços em massa</button>`:''}<button class="btn btn-bronze" onclick="openProductModal()">${ic('plus',14)} Novo produto</button></div>
     </div>
     <div class="table-wrap">
       <table><thead><tr><th></th><th>Produto</th><th>Cód. barras</th><th>Categoria</th><th>Fornecedor</th><th>Preço venda</th><th>Custo</th><th>Stock</th><th>Validade</th><th></th></tr></thead>

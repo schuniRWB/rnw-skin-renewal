@@ -531,19 +531,23 @@ function listenFirebase(){
     const data = snap.data();
     if(data && data.db){
       const remoteDB = migrate(JSON.parse(data.db));
-      // nunca aceitar um instantâneo remoto mais antigo do que o que já está
-      // em memória (p.ex. uma escrita atrasada de outro dispositivo) — evita
-      // perder silenciosamente uma alteração feita neste dispositivo entretanto
-      if(DB && (DB._lastModified||0) > (remoteDB._lastModified||0)){
-        updateSyncBadge(snap.metadata.fromCache ? 'offline' : 'online');
-        return;
-      }
+      // Funde o que já está em memória neste aparelho com o que acabou de
+      // chegar de outro — assim um registo novo criado aqui entretanto (p.ex.
+      // um agendamento) nunca é apagado só porque outro aparelho gravou por
+      // perto e "ganhou" a comparação de datas.
+      const merged = mergeDB(DB, remoteDB);
+      const mergedStr = JSON.stringify(merged);
+      const changed = !DB || mergedStr !== JSON.stringify(DB);
       fbApplyingRemote = true;
-      DB = remoteDB;
-      localStorage.setItem(DB_KEY, JSON.stringify(DB));
+      DB = merged;
+      localStorage.setItem(DB_KEY, mergedStr);
       fbApplyingRemote = false;
       updateSyncBadge(snap.metadata.fromCache ? 'offline' : 'online');
-      if(session){ buildNav(); navigate(currentPage); }
+      if(changed && session){ buildNav(); navigate(currentPage); }
+      // Se a fusão trouxe algo deste aparelho que o Firestore ainda não tinha
+      // (p.ex. um registo criado aqui momentos antes), reenvia logo para que
+      // os outros aparelhos também o recebam.
+      if(changed && mergedStr !== JSON.stringify(remoteDB)) pushToFirebase();
     }
   }, ()=>updateSyncBadge('offline'));
 }
@@ -559,20 +563,17 @@ async function initFirebaseAndBoot(){
       const snap = await fbDocRef.get();
       if(snap.exists && snap.data() && snap.data().db){
         const remoteDB = migrate(JSON.parse(snap.data().db));
-        // Se os dados locais (p.ex. deste dispositivo, feitos mesmo antes de
-        // fechar a app offline) forem mais recentes do que o que está no
-        // Firestore, não os substituir às cegas — isso apagaria silenciosamente
-        // uma alteração local que ainda não tinha chegado a sincronizar (foi
-        // exactamente isto que fez o PIN alterado "voltar atrás"). Mantém-se o
-        // mais recente dos dois e volta a enviar para garantir que ficam iguais.
-        if(localDB && (localDB._lastModified||0) > (remoteDB._lastModified||0)){
-          DB = localDB;
-          localStorage.setItem(DB_KEY, JSON.stringify(DB));
-          pushToFirebase();
-        } else {
-          DB = remoteDB;
-          localStorage.setItem(DB_KEY, JSON.stringify(DB));
-        }
+        // Funde os dados locais (p.ex. deste dispositivo, feitos mesmo antes
+        // de fechar a app offline) com o que está no Firestore — nunca
+        // substituir às cegas um dos dois lados, pois isso apagaria
+        // silenciosamente um registo novo (ou uma alteração) feito num dos
+        // aparelhos enquanto o outro ainda não tinha sincronizado (foi
+        // exactamente isto que fez o PIN alterado "voltar atrás", e depois
+        // fez agendamentos novos "desaparecerem" quando vários aparelhos
+        // passaram a ser usados ao mesmo tempo).
+        DB = mergeDB(localDB, remoteDB);
+        localStorage.setItem(DB_KEY, JSON.stringify(DB));
+        if(JSON.stringify(DB) !== JSON.stringify(remoteDB)) pushToFirebase();
       } else if(localDB){
         DB = localDB;
         pushToFirebase();
@@ -746,6 +747,39 @@ function migrate(db){
   return db;
 }
 function save(){ DB._lastModified = Date.now(); localStorage.setItem(DB_KEY, JSON.stringify(DB)); scheduleFirebaseSave(); }
+
+/* Cada dispositivo grava o DB inteiro como um único bloco de texto. Sem isto,
+   se dois aparelhos (p.ex. a Yassira e um colaborador) gravarem por perto um
+   do outro, quem gravar por último apagava por completo o que o outro tinha
+   acabado de criar — um agendamento novo, uma venda nova, um cliente novo —
+   mesmo sem qualquer conflito real entre as duas alterações. Esta função
+   funde as duas versões: o lado mais recente (_lastModified) continua a
+   decidir os campos simples e o conteúdo dos registos já existentes em
+   ambos os lados, mas em cada lista de registos (clientes, vendas,
+   agendamentos, produtos, etc.) um registo novo de QUALQUER um dos dois
+   lados é sempre mantido — nunca descartado só por o outro lado ter "ganho"
+   a comparação de datas. */
+function mergeDB(localDB, remoteDB){
+  if(!localDB) return remoteDB;
+  if(!remoteDB) return localDB;
+  const localWins = (localDB._lastModified||0) >= (remoteDB._lastModified||0);
+  const base = localWins ? localDB : remoteDB;
+  const other = localWins ? remoteDB : localDB;
+  const merged = {...base};
+  Object.keys(base).forEach(key=>{
+    const baseVal = base[key], otherVal = other[key];
+    if(Array.isArray(baseVal) && Array.isArray(otherVal) &&
+       baseVal.every(x=>x && typeof x==='object' && x.id!=null) &&
+       otherVal.every(x=>x && typeof x==='object' && x.id!=null)){
+      const byId = new Map();
+      otherVal.forEach(item=>byId.set(item.id, item));
+      baseVal.forEach(item=>byId.set(item.id, item)); // registo do lado "base" prevalece quando o mesmo id existe nos dois
+      merged[key] = Array.from(byId.values());
+    }
+  });
+  merged._lastModified = Math.max(localDB._lastModified||0, remoteDB._lastModified||0);
+  return merged;
+}
 
 /* ---------- toast ---------- */
 function toast(msg,type='good'){
@@ -3976,82 +4010,29 @@ function finishSetup(){
   toast('Sistema criado. Inicie sessão com o PIN que definiu.');
 }
 
-/* -------- PWA: installable app icon + offline shell caching -------- */
+/* -------- PWA: installable app icon + offline shell caching --------
+   IMPORTANTE: os browsers só aceitam registar um service worker a partir
+   de um ficheiro .js real servido por http(s) — nunca a partir de código
+   gerado dentro da própria página (blob:). A versão anterior tentava
+   registar o service worker a partir de um blob:, o que falha sempre,
+   silenciosamente, e é a razão real pela qual a opção "Instalar" nunca
+   aparecia. Por isso o manifesto e o service worker passam a vir de
+   ficheiros próprios (manifest.webmanifest, sw.js, icon-192.png,
+   icon-512.png) publicados ao lado de index.html no GitHub. */
 function setupPWA(){
   try{
-    // Web App Manifest (built in-memory so the app stays a single file).
-    // Icons are proper square PNGs (192 e 512) gerados a partir do logo —
-    // um ícone com o tamanho declarado a não bater certo com o tamanho real
-    // é o suficiente para o Chrome recusar silenciosamente a opção "Instalar".
-    const manifest = {
-      name: 'RENW Skin Renewal — Gestão',
-      short_name: 'RENW Gestão',
-      start_url: './',
-      display: 'standalone',
-      background_color: '#EDE7DD',
-      theme_color: '#B9AD9C',
-      icons: [
-        { src: ICON_192_B64, sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
-        { src: ICON_512_B64, sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
-      ],
-    };
-    const manifestBlob = new Blob([JSON.stringify(manifest)], {type:'application/manifest+json'});
     const link = document.createElement('link');
     link.rel = 'manifest';
-    link.href = URL.createObjectURL(manifestBlob);
+    link.href = 'manifest.webmanifest';
     document.head.appendChild(link);
 
-    // Apple touch icon
     const touchIcon = document.createElement('link');
     touchIcon.rel = 'apple-touch-icon';
-    touchIcon.href = ICON_512_B64;
+    touchIcon.href = 'icon-512.png';
     document.head.appendChild(touchIcon);
 
-    // Service worker: instalável + funciona offline, mas NUNCA serve uma
-    // cópia antiga da própria página quando há rede. A versão anterior
-    // devolvia sempre a página em cache primeiro (mesmo com internet) e só
-    // atualizava o cache em segundo plano — por isso uma correção publicada
-    // no GitHub podia continuar a não aparecer, e bugs já corrigidos
-    // "voltavam". Agora o pedido da própria página vai sempre à rede
-    // primeiro; o cache só entra em jogo quando não há mesmo ligação.
     if('serviceWorker' in navigator){
-      const swCode = `
-        const CACHE = 'rnw-erp-shell-v2';
-        self.addEventListener('install', e => { self.skipWaiting(); });
-        self.addEventListener('activate', e => {
-          e.waitUntil(
-            caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
-          );
-          self.clients.claim();
-        });
-        self.addEventListener('fetch', e => {
-          if(e.request.method !== 'GET') return;
-          const isPage = e.request.mode === 'navigate' || (e.request.destination === 'document');
-          if(isPage){
-            // A página (HTML/JS da app): sempre a versão mais recente da rede
-            // quando possível; só usa o cache se estiver mesmo offline.
-            e.respondWith(
-              fetch(e.request).then(res => {
-                if(res && res.ok) caches.open(CACHE).then(c => c.put(e.request, res.clone()));
-                return res;
-              }).catch(() => caches.match(e.request))
-            );
-            return;
-          }
-          // Outros pedidos (tipografia, SDK do Firebase): recursos estáticos
-          // e versionados, estes sim podem vir do cache primeiro.
-          e.respondWith(
-            caches.open(CACHE).then(cache =>
-              cache.match(e.request).then(cached => {
-                const network = fetch(e.request).then(res => { if(res && res.ok) cache.put(e.request, res.clone()); return res; }).catch(()=>cached);
-                return cached || network;
-              })
-            )
-          );
-        });
-      `;
-      const swBlob = new Blob([swCode], {type:'application/javascript'});
-      navigator.serviceWorker.register(URL.createObjectURL(swBlob)).catch(()=>{});
+      navigator.serviceWorker.register('sw.js').catch(()=>{});
     }
   }catch(e){ /* PWA setup is a progressive enhancement; app still works fully offline via localStorage */ }
 }

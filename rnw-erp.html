@@ -540,6 +540,7 @@ function listenFirebase(){
       const changed = !DB || mergedStr !== JSON.stringify(DB);
       fbApplyingRemote = true;
       DB = merged;
+      captureMtBaseline();
       localStorage.setItem(DB_KEY, mergedStr);
       fbApplyingRemote = false;
       updateSyncBadge(snap.metadata.fromCache ? 'offline' : 'online');
@@ -572,10 +573,12 @@ async function initFirebaseAndBoot(){
         // fez agendamentos novos "desaparecerem" quando vários aparelhos
         // passaram a ser usados ao mesmo tempo).
         DB = mergeDB(localDB, remoteDB);
+        captureMtBaseline();
         localStorage.setItem(DB_KEY, JSON.stringify(DB));
         if(JSON.stringify(DB) !== JSON.stringify(remoteDB)) pushToFirebase();
       } else if(localDB){
         DB = localDB;
+        captureMtBaseline();
         pushToFirebase();
       } else {
         DB = null;
@@ -584,10 +587,12 @@ async function initFirebaseAndBoot(){
     }catch(e){
       console.error('Firebase indisponível, a usar dados locais.', e);
       DB = localDB;
+      captureMtBaseline();
       updateSyncBadge('offline');
     }
   } else {
     DB = localDB;
+    captureMtBaseline();
     updateSyncBadge('local');
   }
   if(DB){
@@ -747,24 +752,93 @@ function migrate(db){
   });
   return db;
 }
-function save(){ DB._lastModified = Date.now(); localStorage.setItem(DB_KEY, JSON.stringify(DB)); scheduleFirebaseSave(); }
+// Listas de registos (por id) fundidas entre aparelhos. Sempre que um registo
+// é criado/editado, stampChangedRecords() (chamada dentro de save()) marca-o
+// com _mt = hora desta alteração NESTE aparelho. Isto permite que, ao fundir
+// dois aparelhos, uma edição mais recente a um registo já existente (p.ex. o
+// preço de um produto) não seja apagada só por o DOCUMENTO INTEIRO do outro
+// aparelho ter uma gravação mais recente — era isto que fazia um preço
+// recém-editado voltar a 0,00 MT quando outro aparelho sincronizava por perto.
+const MERGE_ID_ARRAY_FIELDS = ['appointments','sales','clients','products','services','professionals','expenses','customerOrders','purchaseOrders','clientPackages','stockMovements','cashMovements','reconciliations','suppliers','users','cashSessions'];
+let _mtBaseline = {};
+// Grava o estado atual de cada registo (sem contar o próprio _mt) para poder
+// detetar, na próxima gravação, quais registos mudaram NESTE aparelho desde
+// então. Chamar sempre que DB é substituído de uma vez (arranque, fusão com
+// o Firestore) — nunca marcar como "alterado agora" um registo que só chegou
+// de outro aparelho.
+function captureMtBaseline(){
+  _mtBaseline = {};
+  MERGE_ID_ARRAY_FIELDS.forEach(key=>{
+    const arr = DB && DB[key];
+    const map = new Map();
+    if(Array.isArray(arr)){
+      arr.forEach(item=>{
+        if(!item || typeof item!=='object' || item.id==null) return;
+        const mt = item._mt; item._mt = undefined;
+        map.set(item.id, JSON.stringify(item));
+        item._mt = mt;
+      });
+    }
+    _mtBaseline[key] = map;
+  });
+}
+function stampChangedRecords(){
+  const now = Date.now();
+  MERGE_ID_ARRAY_FIELDS.forEach(key=>{
+    const arr = DB[key];
+    if(!Array.isArray(arr)) return;
+    if(!_mtBaseline[key]) _mtBaseline[key] = new Map();
+    const prevMap = _mtBaseline[key];
+    const seenIds = new Set();
+    arr.forEach(item=>{
+      if(!item || typeof item!=='object' || item.id==null) return;
+      seenIds.add(item.id);
+      const mt = item._mt; item._mt = undefined;
+      const cmp = JSON.stringify(item);
+      item._mt = mt;
+      if(prevMap.get(item.id) !== cmp){ item._mt = now; }
+      prevMap.set(item.id, cmp);
+    });
+    Array.from(prevMap.keys()).forEach(idKey=>{ if(!seenIds.has(idKey)) prevMap.delete(idKey); });
+  });
+}
+function save(){ stampChangedRecords(); DB._lastModified = Date.now(); localStorage.setItem(DB_KEY, JSON.stringify(DB)); scheduleFirebaseSave(); }
 
 /* Cada dispositivo grava o DB inteiro como um único bloco de texto. Sem isto,
    se dois aparelhos (p.ex. a Yassira e um colaborador) gravarem por perto um
    do outro, quem gravar por último apagava por completo o que o outro tinha
    acabado de criar — um agendamento novo, uma venda nova, um cliente novo —
    mesmo sem qualquer conflito real entre as duas alterações. Esta função
-   funde as duas versões: o lado mais recente (_lastModified) continua a
-   decidir os campos simples e o conteúdo dos registos já existentes em
-   ambos os lados, mas em cada lista de registos (clientes, vendas,
-   agendamentos, produtos, etc.) um registo novo de QUALQUER um dos dois
-   lados é sempre mantido — nunca descartado só por o outro lado ter "ganho"
-   a comparação de datas. */
+   funde as duas versões: para cada lista de registos, um registo novo de
+   QUALQUER um dos dois lados é sempre mantido, e quando o MESMO registo foi
+   alterado nos dois lados, ganha o que tiver o carimbo _mt mais recente (não
+   simplesmente "o documento mais recente no geral", que era a causa do bug
+   dos preços a voltarem a 0,00 MT). */
 // Campos que "Reiniciar dados financeiros" (Configurações) apaga de propósito.
 // Precisam de tratamento especial na fusão: um reset intencional deve ficar
 // tal e qual, sem a fusão "recuperar" vendas/caixa antigas de outro aparelho
-// que ainda não tinha recebido o apagão.
+// que ainda não tinha recebido o apagão — MAS uma venda nova, feita depois
+// do reset nesse mesmo aparelho "atrasado", tem de continuar a ser guardada
+// (é por isso que se filtra por _mt >= momento do reset, e não se substitui
+// a lista inteira às cegas).
 const FINANCIAL_RESET_FIELDS = ['sales','cashSessions','cashMovements','expenses','customerOrders','purchaseOrders','clientPackages','pettyCash','stockMovements','reconciliations'];
+function isIdArray(v){ return Array.isArray(v) && v.every(x=>x && typeof x==='object' && x.id!=null); }
+function mergeIdArray(baseVal, otherVal){
+  const baseById = new Map(baseVal.map(i=>[i.id,i]));
+  const otherById = new Map(otherVal.map(i=>[i.id,i]));
+  const ids = new Set([...baseById.keys(), ...otherById.keys()]);
+  const result = [];
+  ids.forEach(id=>{
+    const b = baseById.get(id), o = otherById.get(id);
+    if(b && o){
+      if(typeof b._mt==='number' && typeof o._mt==='number' && o._mt > b._mt){ result.push(o); }
+      else { result.push(b); } // sem carimbo em ambos: mantém o comportamento anterior (lado "base" prevalece)
+    } else {
+      result.push(b || o);
+    }
+  });
+  return result;
+}
 function mergeDB(localDB, remoteDB){
   if(!localDB) return remoteDB;
   if(!remoteDB) return localDB;
@@ -772,29 +846,27 @@ function mergeDB(localDB, remoteDB){
   const base = localWins ? localDB : remoteDB;
   const other = localWins ? remoteDB : localDB;
   const merged = {...base};
-  // Se um dos lados fez um "reset financeiro" mais recentemente do que o
-  // outro alguma vez soube, esse lado é autoritativo para os campos
-  // financeiros — ficam exactamente como esse lado os tem (incluindo vazios),
-  // sem fundir com os dados antigos do outro lado.
   const localReset = localDB.financialResetAt||0, remoteReset = remoteDB.financialResetAt||0;
   const resetAuthority = localReset===remoteReset ? null : (localReset>remoteReset ? localDB : remoteDB);
+  const resetAt = Math.max(localReset, remoteReset);
   Object.keys(base).forEach(key=>{
+    const baseVal = base[key], otherVal = other[key];
+    const idArray = isIdArray(baseVal) && isIdArray(otherVal);
     if(resetAuthority && FINANCIAL_RESET_FIELDS.includes(key)){
-      merged[key] = resetAuthority[key];
+      if(idArray){
+        // funde normalmente (uniões + _mt) e só depois descarta tudo o que
+        // seja de antes do reset — assim uma venda nova feita num aparelho
+        // atrasado sobrevive, mas nada de anterior ao reset ressuscita.
+        merged[key] = mergeIdArray(baseVal, otherVal).filter(item=> typeof item._mt==='number' && item._mt >= resetAt);
+      } else {
+        merged[key] = resetAuthority[key];
+      }
       return;
     }
-    const baseVal = base[key], otherVal = other[key];
-    if(Array.isArray(baseVal) && Array.isArray(otherVal) &&
-       baseVal.every(x=>x && typeof x==='object' && x.id!=null) &&
-       otherVal.every(x=>x && typeof x==='object' && x.id!=null)){
-      const byId = new Map();
-      otherVal.forEach(item=>byId.set(item.id, item));
-      baseVal.forEach(item=>byId.set(item.id, item)); // registo do lado "base" prevalece quando o mesmo id existe nos dois
-      merged[key] = Array.from(byId.values());
-    }
+    if(idArray){ merged[key] = mergeIdArray(baseVal, otherVal); }
   });
   merged._lastModified = Math.max(localDB._lastModified||0, remoteDB._lastModified||0);
-  merged.financialResetAt = Math.max(localReset, remoteReset);
+  merged.financialResetAt = resetAt;
   return merged;
 }
 
@@ -914,6 +986,14 @@ function handleHardwareScan(code){
   } else if(currentPage==='produtos'){
     if(p){ openProductModal(p.id); toast('Produto encontrado: '+p.name); }
     else { openProductModal(null, code); toast('Código não associado a nenhum produto — preencha os dados para o criar.'); }
+  } else {
+    // Antes disto o leitor ficava completamente silencioso em qualquer outra
+    // página (Dashboard, Estoque, Clientes, etc.) — disparava o leitor e nada
+    // acontecia, sem qualquer aviso, o que parecia exatamente um leitor
+    // avariado. Agora avisa sempre que o código foi lido, mesmo quando esta
+    // página não sabe o que fazer com ele.
+    const hint = currentPage==='vendas' ? 'clique em "Nova Venda" primeiro' : 'vá a "Vendas → Nova Venda" ou a "Produtos"';
+    toast('Código '+code+' lido, mas esta página não usa o leitor agora — '+hint+'.','bad');
   }
 }
 

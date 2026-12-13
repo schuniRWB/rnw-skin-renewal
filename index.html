@@ -702,6 +702,7 @@ function load(){
 }
 function migrate(db){
   db._lastModified = db._lastModified || 0;
+  db.financialResetAt = db.financialResetAt || 0;
   db.appointments = db.appointments || [];
   db.expenses = db.expenses || [];
   db.suppliers = db.suppliers || [];
@@ -759,6 +760,11 @@ function save(){ DB._lastModified = Date.now(); localStorage.setItem(DB_KEY, JSO
    agendamentos, produtos, etc.) um registo novo de QUALQUER um dos dois
    lados é sempre mantido — nunca descartado só por o outro lado ter "ganho"
    a comparação de datas. */
+// Campos que "Reiniciar dados financeiros" (Configurações) apaga de propósito.
+// Precisam de tratamento especial na fusão: um reset intencional deve ficar
+// tal e qual, sem a fusão "recuperar" vendas/caixa antigas de outro aparelho
+// que ainda não tinha recebido o apagão.
+const FINANCIAL_RESET_FIELDS = ['sales','cashSessions','cashMovements','expenses','customerOrders','purchaseOrders','clientPackages','pettyCash','stockMovements','reconciliations'];
 function mergeDB(localDB, remoteDB){
   if(!localDB) return remoteDB;
   if(!remoteDB) return localDB;
@@ -766,7 +772,17 @@ function mergeDB(localDB, remoteDB){
   const base = localWins ? localDB : remoteDB;
   const other = localWins ? remoteDB : localDB;
   const merged = {...base};
+  // Se um dos lados fez um "reset financeiro" mais recentemente do que o
+  // outro alguma vez soube, esse lado é autoritativo para os campos
+  // financeiros — ficam exactamente como esse lado os tem (incluindo vazios),
+  // sem fundir com os dados antigos do outro lado.
+  const localReset = localDB.financialResetAt||0, remoteReset = remoteDB.financialResetAt||0;
+  const resetAuthority = localReset===remoteReset ? null : (localReset>remoteReset ? localDB : remoteDB);
   Object.keys(base).forEach(key=>{
+    if(resetAuthority && FINANCIAL_RESET_FIELDS.includes(key)){
+      merged[key] = resetAuthority[key];
+      return;
+    }
     const baseVal = base[key], otherVal = other[key];
     if(Array.isArray(baseVal) && Array.isArray(otherVal) &&
        baseVal.every(x=>x && typeof x==='object' && x.id!=null) &&
@@ -778,6 +794,7 @@ function mergeDB(localDB, remoteDB){
     }
   });
   merged._lastModified = Math.max(localDB._lastModified||0, remoteDB._lastModified||0);
+  merged.financialResetAt = Math.max(localReset, remoteReset);
   return merged;
 }
 
@@ -1067,6 +1084,7 @@ function updateCashBadge(){
    HELPERS: lookups
    ========================================================================= */
 function clientName(id){ const c=DB.clients.find(x=>x.id===id); return c? c.name : '—'; }
+function clientPhone(id){ const c=DB.clients.find(x=>x.id===id); return c&&c.phone ? c.phone : null; }
 function profName(id){ const p=DB.professionals.find(x=>x.id===id); return p? p.name : '—'; }
 /* Always use this instead of sale.paymentMethod directly — supports sales split across several methods. */
 function salePayments(sale){
@@ -1160,8 +1178,9 @@ RENDERERS.dashboard = function(el){
         ${installmentsDue.map(({sale,inst})=>{
           const d = daysUntil(inst.dueDate);
           const tag = d<0? `<span class="tag tag-bad">Atrasada ${Math.abs(d)} dia(s)</span>` : (d===0? `<span class="tag tag-bad">Vence hoje</span>` : `<span class="tag tag-warn">Vence em ${d} dia${d===1?'':'s'}</span>`);
+          const phone = sale.clientId ? clientPhone(sale.clientId) : null;
           return `<tr>
-            <td>${sale.clientId? clientName(sale.clientId) : 'Cliente avulso'}</td>
+            <td>${sale.clientId? clientName(sale.clientId) : 'Cliente avulso'}${phone?`<div style="font-size:10.5px;color:var(--ink-soft);">${phone}</div>`:''}</td>
             <td>${String(sale.invoice).padStart(5,'0')}</td>
             <td>${sale.paymentMethod==='Venda a Crédito'? 'Venda a Crédito' : `Parcela ${inst.n}/${inst.of}`}</td>
             <td>${fmtDate(inst.dueDate)} ${tag}</td>
@@ -2897,8 +2916,9 @@ RENDERERS.caixa = function(el){
           const isCredit = s.paymentMethod==='Crédito (Super Cliente)';
           const isFullCredit = s.paymentMethod==='Venda a Crédito';
           const kind = isCredit? 'crédito (Super Cliente)' : (isFullCredit? 'venda a crédito' : 'parcela');
+          const phone = s.clientId ? clientPhone(s.clientId) : null;
           return `<div style="font-size:12.5px;padding:7px 0;border-bottom:1px solid var(--line);">
-            É um(a) ${kind} da venda de <strong>${saleItemsSummary(s)}</strong> — fatura Nº ${String(s.invoice).padStart(5,'0')}${s.clientId?` (${clientName(s.clientId)})`:''} — falta cobrar <strong>${fmt(nextPending.amount)}</strong>, vencimento ${fmtDate(nextPending.dueDate)}.
+            É um(a) ${kind} da venda de <strong>${saleItemsSummary(s)}</strong> — fatura Nº ${String(s.invoice).padStart(5,'0')}${s.clientId?` (${clientName(s.clientId)}${phone?` · ${phone}`:''})`:''} — falta cobrar <strong>${fmt(nextPending.amount)}</strong>, vencimento ${fmtDate(nextPending.dueDate)}.
           </div>`;
         }).join('')}
       </div>`;
@@ -3589,8 +3609,9 @@ function renderParcelamentos(el){
         ${rows.map(({sale,inst,isCredit,isFullCredit})=>{
           const overdue = inst.status==='pendente' && inst.dueDate<today();
           const tipoLabel = isCredit? `<span class="tag tag-good">Crédito</span>` : (isFullCredit? `<span class="tag tag-neutral">Venda a Crédito</span>` : `Parcela ${inst.n}/${inst.of}`);
+          const phone = sale.clientId ? clientPhone(sale.clientId) : null;
           return `<tr>
-            <td>${sale.clientId? clientName(sale.clientId) : 'Cliente avulso'}</td>
+            <td>${sale.clientId? clientName(sale.clientId) : 'Cliente avulso'}${phone?`<div style="font-size:10.5px;color:var(--ink-soft);">${phone}</div>`:''}</td>
             <td>${String(sale.invoice).padStart(5,'0')}</td>
             <td style="font-size:11.5px;color:var(--ink-soft);">${saleItemsSummary(sale)}</td>
             <td>${tipoLabel}</td>
@@ -4025,6 +4046,12 @@ function resetFinancialData(){
       DB.stockMovements = [];
       DB.reconciliations = [];
       DB.settings.nextInvoice = 1;
+      // Marca este momento como um "reset financeiro" intencional e autoritativo:
+      // sem isto, se outro aparelho ainda não tiver recebido este apagão, a fusão
+      // de dados (mergeDB) traria de volta as vendas/caixa antigas, por achar
+      // que são "registos novos" que faltam aqui — exactamente o oposto do que
+      // se pretende ao zerar os dados financeiros.
+      DB.financialResetAt = Date.now();
       save();
       toast('Movimentações financeiras zeradas. Produtos e perfis cadastrados foram mantidos.','bad');
       navigate('dashboard');

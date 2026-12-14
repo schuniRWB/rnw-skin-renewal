@@ -364,7 +364,7 @@ tbody tr:hover{background:#f5f1ea;}
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
-        <span class="sync-badge" id="sync-badge"></span>
+        <span class="sync-badge" id="sync-badge" onclick="manualResync()" style="cursor:pointer;" title="Clique para forçar uma atualização agora"></span>
         <div class="cash-badge" id="cash-badge" onclick="navigate('caixa')"></div>
       </div>
     </div>
@@ -606,6 +606,49 @@ function listenFirebase(){
     }
   }, ()=>updateSyncBadge('offline'));
 }
+// Faz uma busca direta ("get") ao Firestore e funde com o que está em memória —
+// o mesmo que acontece no arranque, mas reutilizável. É preciso para além do
+// listenFirebase() porque uma ligação em tempo real (onSnapshot) que fica horas
+// aberta — sobretudo numa app instalada que as pessoas deixam aberta o dia
+// todo, ou depois do computador suspender/acordar — pode parar de receber
+// atualizações silenciosamente, mesmo continuando a mostrar "Sincronizado".
+// Por isso chamamos isto sempre que a aplicação volta a ficar visível (troca de
+// janela, reabrir a app) ou quando a ligação à internet volta — para nunca
+// depender só da ligação em tempo real continuar viva.
+let pullInFlight = false;
+async function pullAndMergeFromFirebase(){
+  if(!fbDocRef || pullInFlight) return;
+  pullInFlight = true;
+  try{
+    const snap = await fbDocRef.get({source:'server'});
+    if(snap.exists && snap.data() && snap.data().db){
+      const remoteDB = migrate(JSON.parse(snap.data().db));
+      const merged = mergeDB(DB, remoteDB);
+      const mergedStr = JSON.stringify(merged);
+      const changed = !DB || mergedStr !== JSON.stringify(DB);
+      fbApplyingRemote = true;
+      DB = merged;
+      captureMtBaseline();
+      localStorage.setItem(DB_KEY, mergedStr);
+      fbApplyingRemote = false;
+      updateSyncBadge('online');
+      if(changed && session){ buildNav(); navigate(currentPage); }
+      if(changed && mergedStr !== JSON.stringify(remoteDB)) pushToFirebase();
+    }
+  }catch(e){ /* sem rede neste momento — a ligação em tempo real ou o próximo arranque tentam de novo */ }
+  pullInFlight = false;
+}
+async function manualResync(){
+  if(!fbDocRef){ toast('Sem ligação configurada à nuvem neste aparelho.','bad'); return; }
+  toast('A verificar se há dados novos...');
+  await pullAndMergeFromFirebase();
+  toast('Verificação concluída.');
+}
+function setupAutoResync(){
+  document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') pullAndMergeFromFirebase(); });
+  window.addEventListener('online', pullAndMergeFromFirebase);
+  window.addEventListener('focus', pullAndMergeFromFirebase);
+}
 async function initFirebaseAndBoot(){
   const localDB = load();
   if(firebaseConfigured() && typeof firebase!=='undefined'){
@@ -638,6 +681,7 @@ async function initFirebaseAndBoot(){
         DB = null;
       }
       listenFirebase();
+      setupAutoResync();
     }catch(e){
       console.error('Firebase indisponível, a usar dados locais.', e);
       DB = localDB;
@@ -2502,6 +2546,7 @@ let posClientId = '';
 let posSearch = '';
 let vendaView = 'nova';
 let vendaSearchQuery = '';
+let vendaSearchAll = false;
 let checkoutDepositContext = null; // {orderId, depositApplied, depositMethod} — set by convertOrderToSale
 const IMMEDIATE_METHODS = ['Numerário','M-Pesa','E-Mola','Cartão POS','Transferência'];
 RENDERERS.vendas = function(el){
@@ -2575,8 +2620,11 @@ RENDERERS.vendas = function(el){
 };
 function renderVendaSearch(){
   const q = (vendaSearchQuery||'').trim().toLowerCase();
+  const showAll = !!vendaSearchAll;
   let results = [];
-  if(q){
+  if(showAll){
+    results = [...DB.sales].sort((a,b)=>(b.date+b.time).localeCompare(a.date+a.time));
+  } else if(q){
     const qDigits = q.replace(/\D/g,'');
     results = DB.sales.filter(s=>{
       const invoiceStr = String(s.invoice).padStart(5,'0');
@@ -2585,18 +2633,21 @@ function renderVendaSearch(){
       return invoiceMatch || cName.includes(q);
     }).sort((a,b)=>(b.date+b.time).localeCompare(a.date+a.time));
   }
+  const showTable = showAll || !!q;
   return `
     <div class="panel" style="margin-bottom:16px;">
       <div class="field" style="margin-bottom:0;">
         <label>Pesquisar por nome do cliente ou Nº da fatura/recibo</label>
-        <div style="display:flex;gap:8px;">
-          <input id="venda-search-input" value="${vendaSearchQuery||''}" placeholder="Ex.: Yassira ou 00042" style="flex:1;" oninput="vendaSearchQuery=this.value" onkeydown="if(event.key==='Enter'){navigate('vendas')}">
-          <button class="btn btn-primary" onclick="navigate('vendas')">${ic('tag',13)} Pesquisar</button>
-          ${vendaSearchQuery? `<button class="btn" onclick="vendaSearchQuery='';navigate('vendas')">Limpar</button>`:''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <input id="venda-search-input" value="${vendaSearchQuery||''}" placeholder="Ex.: Yassira ou 00042" style="flex:1;min-width:160px;" oninput="vendaSearchQuery=this.value;vendaSearchAll=false" onkeydown="if(event.key==='Enter'){navigate('vendas')}">
+          <button class="btn btn-primary" onclick="vendaSearchAll=false;navigate('vendas')">${ic('tag',13)} Pesquisar</button>
+          <button class="btn" onclick="vendaSearchAll=true;vendaSearchQuery='';navigate('vendas')">Ver todas as vendas</button>
+          ${(vendaSearchQuery||vendaSearchAll)? `<button class="btn" onclick="vendaSearchQuery='';vendaSearchAll=false;navigate('vendas')">Limpar</button>`:''}
         </div>
       </div>
     </div>
-    ${q? `
+    ${showTable? `
+    <p style="font-size:11.5px;color:var(--ink-soft);margin:-8px 0 10px;">${results.length} venda(s)${showAll?' — todas, de todas as sessões de caixa e aparelhos':''}.</p>
     <div class="table-wrap">
       <table><thead><tr><th>Nº</th><th>Data</th><th>Cliente</th><th>Documento</th><th>Pagamento</th><th>Total</th><th></th></tr></thead>
       <tbody>
@@ -2611,9 +2662,9 @@ function renderVendaSearch(){
             <button class="btn btn-sm" onclick="reprintSale('${s.id}')">Reimprimir</button>
             ${isAdmin()?`<button class="btn btn-sm" onclick="openEditSaleModal('${s.id}')">Corrigir</button>`:''}
           </td>
-        </tr>`).join('') || `<tr class="empty-row"><td colspan="7">Nenhuma venda encontrada para "${vendaSearchQuery}".</td></tr>`}
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="7">Nenhuma venda encontrada${showAll?'':` para "${vendaSearchQuery}"`}.</td></tr>`}
       </tbody></table>
-    </div>` : `<p style="font-size:12.5px;color:var(--ink-soft);text-align:center;margin-top:20px;">Escreva o nome do cliente ou o número da fatura/recibo para pesquisar.</p>`}
+    </div>` : `<p style="font-size:12.5px;color:var(--ink-soft);text-align:center;margin-top:20px;">Escreva o nome do cliente ou o número da fatura/recibo, ou clique em "Ver todas as vendas".</p>`}
   `;
 }
 function cartTotal(){ return cart.reduce((a,i)=>a+i.price*i.qty,0); }
@@ -3264,8 +3315,31 @@ function renderCaixaBreakdownHTML(b, openingAmount){
   `;
 }
 RENDERERS.caixa = function(el){
-  const openSession = DB.cashSessions.find(c=>c.status==='aberto');
+  const openSessions = DB.cashSessions.filter(c=>c.status==='aberto');
+  const openSession = openSessions[0];
   const history = [...DB.cashSessions].filter(c=>c.status==='fechado').sort((a,b)=>b.closedAt.localeCompare(a.closedAt)).slice(0,15);
+
+  // Duas sessões de caixa abertas ao mesmo tempo acontece quando dois aparelhos
+  // clicam em "Abrir caixa" quase ao mesmo tempo, antes de saberem um do outro —
+  // cada um só mostra a sua própria sessão, escondendo as vendas da outra (foi
+  // exactamente isto que fez o caixa parecer "sem informação nenhuma"). A partir de
+  // agora o sistema evita que isto aconteça de novo, mas uma duplicação já existente
+  // só o Administrador pode resolver, escolhendo qual das duas é para manter aberta.
+  if(openSessions.length>1 && isAdmin()){
+    el.innerHTML = `<div class="panel" style="border-color:var(--bad);">
+      <h3 style="margin-top:0;font-size:14px;color:var(--bad);">⚠️ Há ${openSessions.length} caixas abertos ao mesmo tempo</h3>
+      <p style="font-size:12.5px;color:var(--ink-soft);">Isto acontece quando dois aparelhos abrem o caixa quase ao mesmo tempo, antes de sincronizarem entre si. Nenhuma venda se perdeu — estão só divididas por sessões diferentes. Escolha qual destas sessões deve continuar aberta; as outras ficam fechadas automaticamente, mas as vendas de cada uma continuam disponíveis em Vendas → Pesquisar Venda.</p>
+      ${openSessions.map(s=>{
+        const sales = DB.sales.filter(sa=>sa.cashSessionId===s.id);
+        const total = sales.reduce((a,sa)=>a+salePayments(sa).reduce((x,p)=>x+p.amount,0),0);
+        return `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);">
+          <div><strong>${s.openedBy||'—'}</strong> — aberto às ${s.openedAt.slice(11,16)} · ${sales.length} venda(s) · ${fmt(total)}</div>
+          <button class="btn btn-primary btn-sm" onclick="resolveDuplicateCashSessions('${s.id}')">Manter esta aberta</button>
+        </div>`;
+      }).join('')}
+    </div>`;
+    return;
+  }
 
   if(!openSession){
     const lastClosed = history[0];
@@ -3375,8 +3449,35 @@ function deleteCashSession(id){
     save(); toast('Registo de caixa eliminado.','bad'); navigate('caixa');
   });
 }
-function openCash(){
+function resolveDuplicateCashSessions(keepId){
+  confirmAction('Confirma que esta é a sessão de caixa certa para manter aberta? As outras ficam fechadas, mas nenhuma venda é apagada.', ()=>{
+    DB.cashSessions.filter(c=>c.status==='aberto' && c.id!==keepId).forEach(c=>{
+      c.status='fechado';
+      c.closedAt = new Date().toISOString();
+      c.closedBy = session?session.name:'—';
+      const b = computeCaixaBreakdown(c);
+      c.closingAmount = b.expectedCash;
+      c.expectedTotal = b.expectedCash;
+      c.difference = 0;
+      c.breakdown = {note:'Fechada automaticamente por duplicação de caixas abertos — resolvida por '+(session?session.name:'—')};
+    });
+    save(); toast('Sessões em duplicado resolvidas.'); navigate('caixa');
+  });
+}
+async function openCash(){
   const opening = Number(document.getElementById('f-opening').value)||0;
+  // Antes de abrir, busca o que houver de mais recente na nuvem — evita que dois
+  // aparelhos abram cada um a sua própria sessão de caixa quase ao mesmo tempo sem
+  // saberem um do outro. Se já houver uma sessão aberta (mesmo que só tenha chegado
+  // agora de outro aparelho), não cria uma segunda: isso escondia as vendas de quem
+  // já tinha aberto, fazendo este aparelho parecer "sem informação no caixa".
+  if(fbDocRef){ try{ await pullAndMergeFromFirebase(); }catch(e){} }
+  const existing = DB.cashSessions.find(c=>c.status==='aberto');
+  if(existing){
+    toast(`Já havia um caixa aberto — por ${existing.openedBy||'—'} às ${existing.openedAt.slice(11,16)}. A mostrar essa sessão.`,'bad');
+    navigate('caixa');
+    return;
+  }
   DB.cashSessions.push({id:uid(), status:'aberto', openedAt:new Date().toISOString(), openedBy:session?session.name:'—', openingAmount:opening, closedAt:null, closedBy:null, closingAmount:0, expectedTotal:0, difference:0, breakdown:null});
   save(); toast('Caixa aberto.'); navigate('caixa');
 }

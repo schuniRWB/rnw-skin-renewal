@@ -487,6 +487,10 @@ const APP_BUILD = '2026-12-14 13:25 — correção crítica de fusão de dados +
 // com exatamente o mesmo ficheiro — a descrição em texto continua a servir
 // só para dizer, em palavras, o que mudou por último.
 let BUILD_HASH = 'a calcular...';
+// Data real da última publicação, lida diretamente do cabeçalho HTTP que o servidor envia
+// com o próprio ficheiro — isto nunca fica desatualizado porque não depende de ninguém
+// escrever uma data à mão a cada correção (isso já aconteceu e ficou esquecido).
+let BUILD_LAST_MODIFIED = 'a calcular...';
 async function computeBuildHash(){
   try{
     const res = await fetch(location.href, {cache:'no-store'});
@@ -494,7 +498,12 @@ async function computeBuildHash(){
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
     const hex = Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
     BUILD_HASH = hex.slice(0,10);
-  }catch(e){ BUILD_HASH = 'indisponível (sem acesso ao próprio ficheiro)'; }
+    const lm = res.headers.get('last-modified');
+    BUILD_LAST_MODIFIED = lm ? new Date(lm).toLocaleString('pt-PT',{dateStyle:'short',timeStyle:'short'}) : 'indisponível (servidor não enviou a data)';
+  }catch(e){
+    BUILD_HASH = 'indisponível (sem acesso ao próprio ficheiro)';
+    BUILD_LAST_MODIFIED = 'indisponível (sem acesso ao próprio ficheiro)';
+  }
   if(currentPage==='config') navigate('config');
 }
 const PRODUCT_CATS = ['Pele','Cabelo','Corpo','Suplementação'];
@@ -1294,10 +1303,13 @@ function updateCashBadge(){
   const badge = document.getElementById('cash-badge');
   const openSession = DB.cashSessions.find(c=>c.status==='aberto');
   if(openSession){
+    const who = openSession.openedBy || '—';
     badge.className='cash-badge open';
-    badge.innerHTML = `<span class="dot"></span><span class="label">Caixa aberto</span>`;
+    badge.title = `Caixa aberto por ${who} às ${openSession.openedAt?openSession.openedAt.slice(11,16):'—'}`;
+    badge.innerHTML = `<span class="dot"></span><span class="label">Caixa aberto · ${who}</span>`;
   } else {
     badge.className='cash-badge closed';
+    badge.title = 'Caixa fechado';
     badge.innerHTML = `<span class="dot"></span><span class="label">Caixa fechado</span>`;
   }
 }
@@ -3247,7 +3259,7 @@ RENDERERS.caixa = function(el){
 
   el.innerHTML = `
     <div class="grid-kpi">
-      <div class="kpi-card"><div class="label">Aberto às</div><div class="value" style="font-size:19px;">${openSession.openedAt.slice(11,16)}</div><div class="sub">fundo: ${fmt(openSession.openingAmount)}</div></div>
+      <div class="kpi-card"><div class="label">Aberto às</div><div class="value" style="font-size:19px;">${openSession.openedAt.slice(11,16)}</div><div class="sub">fundo: ${fmt(openSession.openingAmount)} · por ${openSession.openedBy||'—'}</div></div>
       <div class="kpi-card"><div class="label">Vendas na sessão</div><div class="value">${b.sessionSales.length}</div><div class="sub">${fmt(b.sessionSales.reduce((a,s)=>a+salePayments(s).reduce((x,p)=>x+p.amount,0),0))} cobrados hoje</div></div>
       <div class="kpi-card"><div class="label">Numerário esperado</div><div class="value">${fmt(b.expectedCash)}</div><div class="sub">ver detalhe abaixo</div></div>
     </div>
@@ -4321,8 +4333,9 @@ RENDERERS.config = function(el){
   el.innerHTML = `
     <div class="panel" style="max-width:480px;border-color:var(--good);">
       <h3 style="margin-top:0;font-size:14px;">Diagnóstico de sincronização</h3>
-      <p style="font-size:12px;color:var(--ink-soft);margin:0 0 8px;">Compare este painel entre os computadores — se mostrarem um "Código do ficheiro" diferente, ou números bem diferentes de vendas/clientes, é sinal de que um deles ainda não atualizou ou ainda não sincronizou, e não de um novo erro. O código do ficheiro muda sozinho sempre que há qualquer correção — é a forma mais segura de comparar, mais do que a descrição em palavras.</p>
+      <p style="font-size:12px;color:var(--ink-soft);margin:0 0 8px;">Compare este painel entre os computadores — se mostrarem um "Código do ficheiro" diferente, ou números bem diferentes de vendas/clientes, é sinal de que um deles ainda não atualizou ou ainda não sincronizou, e não de um novo erro. O código do ficheiro e a data de publicação mudam sozinhos sempre que há qualquer correção publicada — não dependem de ninguém escrever isso à mão, por isso nunca ficam desatualizados.</p>
       <table style="width:100%;font-size:12.5px;border-collapse:collapse;">
+        <tr><td style="padding:3px 0;color:var(--ink-soft);">Ficheiro publicado em</td><td style="padding:3px 0;text-align:right;font-weight:600;">${BUILD_LAST_MODIFIED}</td></tr>
         <tr><td style="padding:3px 0;color:var(--ink-soft);">Código do ficheiro</td><td style="padding:3px 0;text-align:right;font-weight:600;font-family:monospace;">${BUILD_HASH}</td></tr>
         <tr><td style="padding:3px 0;color:var(--ink-soft);">Última correção (descrição)</td><td style="padding:3px 0;text-align:right;">${APP_BUILD}</td></tr>
         <tr><td style="padding:3px 0;color:var(--ink-soft);">Última gravação neste aparelho</td><td style="padding:3px 0;text-align:right;">${DB._lastModified ? new Date(DB._lastModified).toLocaleString('pt-PT') : '—'}</td></tr>

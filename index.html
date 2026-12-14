@@ -777,6 +777,13 @@ let _mtBaseline = {};
 // então. Chamar sempre que DB é substituído de uma vez (arranque, fusão com
 // o Firestore) — nunca marcar como "alterado agora" um registo que só chegou
 // de outro aparelho.
+// Campos de settings (objeto único, não uma lista de registos) cujas
+// alterações também precisam de ser comparadas campo a campo entre
+// aparelhos — pelo mesmo motivo dos produtos/vendas acima: sem isto, uma
+// alteração a um só campo (p.ex. o telefone da empresa) podia ser ignorada
+// sempre que o "documento base" (escolhido pelo _lastModified geral) fosse o
+// outro aparelho, mesmo sem qualquer alteração a esse campo em concreto lá.
+const SETTINGS_FIELDS_TO_TRACK = ['companyName','nextInvoice','address','phone','nuit','ivaRate','irpcRate','transportRatePerKg'];
 function captureMtBaseline(){
   _mtBaseline = {};
   MERGE_ID_ARRAY_FIELDS.forEach(key=>{
@@ -792,6 +799,9 @@ function captureMtBaseline(){
     }
     _mtBaseline[key] = map;
   });
+  const settingsMap = new Map();
+  if(DB && DB.settings){ SETTINGS_FIELDS_TO_TRACK.forEach(f=> settingsMap.set(f, JSON.stringify(DB.settings[f]))); }
+  _mtBaseline.settings = settingsMap;
 }
 function stampChangedRecords(){
   const now = Date.now();
@@ -812,6 +822,16 @@ function stampChangedRecords(){
     });
     Array.from(prevMap.keys()).forEach(idKey=>{ if(!seenIds.has(idKey)) prevMap.delete(idKey); });
   });
+  if(DB.settings){
+    if(!_mtBaseline.settings) _mtBaseline.settings = new Map();
+    if(!DB.settings._fieldMt) DB.settings._fieldMt = {};
+    const prevMap = _mtBaseline.settings;
+    SETTINGS_FIELDS_TO_TRACK.forEach(f=>{
+      const cmp = JSON.stringify(DB.settings[f]);
+      if(prevMap.get(f) !== cmp){ DB.settings._fieldMt[f] = now; }
+      prevMap.set(f, cmp);
+    });
+  }
 }
 function save(){ stampChangedRecords(); DB._lastModified = Date.now(); localStorage.setItem(DB_KEY, JSON.stringify(DB)); scheduleFirebaseSave(); }
 
@@ -834,6 +854,22 @@ function save(){ stampChangedRecords(); DB._lastModified = Date.now(); localStor
 // a lista inteira às cegas).
 const FINANCIAL_RESET_FIELDS = ['sales','cashSessions','cashMovements','expenses','customerOrders','purchaseOrders','clientPackages','pettyCash','stockMovements','reconciliations'];
 function isIdArray(v){ return Array.isArray(v) && v.every(x=>x && typeof x==='object' && x.id!=null); }
+// Dá um "carimbo efetivo" a um registo que não tenha _mt (p.ex. criado num
+// aparelho ainda a correr uma versão antiga do ficheiro, antes deste carimbo
+// existir) — usando a própria data/hora do registo em vez de simplesmente
+// assumir que é antigo. Isto foi descoberto a 2026-12-14: vendas feitas num
+// aparelho que ainda não tinha sido actualizado nunca ganhavam _mt, e por
+// isso eram sempre apagadas por qualquer "Reiniciar dados financeiros"
+// anterior (mesmo um já antigo e sem relação nenhuma com elas) assim que
+// esse aparelho sincronizava — pareciam "desaparecer sozinhas" dias depois.
+function recordEffectiveMt(item){
+  if(!item) return 0;
+  if(typeof item._mt==='number') return item._mt;
+  const iso = item.closedAt || item.openedAt || item.createdAt || item.confirmedAt || item.purchaseDate;
+  if(iso){ const t = Date.parse(iso); if(!isNaN(t)) return t; }
+  if(item.date){ const t = Date.parse(item.date+'T'+(item.time||'00:00')+':00'); if(!isNaN(t)) return t; }
+  return 0;
+}
 function mergeIdArray(baseVal, otherVal){
   const baseById = new Map(baseVal.map(i=>[i.id,i]));
   const otherById = new Map(otherVal.map(i=>[i.id,i]));
@@ -842,8 +878,16 @@ function mergeIdArray(baseVal, otherVal){
   ids.forEach(id=>{
     const b = baseById.get(id), o = otherById.get(id);
     if(b && o){
-      if(typeof b._mt==='number' && typeof o._mt==='number' && o._mt > b._mt){ result.push(o); }
-      else { result.push(b); } // sem carimbo em ambos: mantém o comportamento anterior (lado "base" prevalece)
+      const hasB = typeof b._mt==='number', hasO = typeof o._mt==='number';
+      if(hasB || hasO){
+        // Basta UM dos dois lados ter um carimbo real de edição para decidir
+        // — um registo intocado (sem carimbo) do outro lado nunca deve ganhar
+        // só por pertencer ao "documento base": era exactamente isto que
+        // fazia um preço de produto recém-editado voltar ao valor antigo.
+        result.push(recordEffectiveMt(o) >= recordEffectiveMt(b) ? o : b);
+      } else {
+        result.push(b); // nenhum lado tem carimbo: mantém o comportamento anterior (lado "base" prevalece)
+      }
     } else {
       result.push(b || o);
     }
@@ -880,6 +924,29 @@ function dedupeInvoiceNumbers(sales, settings){
     settings.nextInvoice = maxInvoice+1;
   }
 }
+// O objeto "settings" (nome da empresa, telefone, NUIT, taxas...) não é uma
+// lista de registos, por isso não entrava no mecanismo acima — uma alteração
+// a um único campo podia ser silenciosamente perdida sempre que o aparelho
+// "base" fosse o outro, mesmo sem nenhuma alteração desse campo lá. Funde
+// campo a campo usando o `_fieldMt` que stampChangedRecords() agora grava.
+function mergeSettings(baseSettings, otherSettings){
+  if(!baseSettings) return otherSettings;
+  if(!otherSettings) return baseSettings;
+  const baseMt = baseSettings._fieldMt || {};
+  const otherMt = otherSettings._fieldMt || {};
+  const merged = {...baseSettings};
+  SETTINGS_FIELDS_TO_TRACK.forEach(f=>{
+    const hasBase = typeof baseMt[f]==='number', hasOther = typeof otherMt[f]==='number';
+    if(hasOther && (!hasBase || otherMt[f] > baseMt[f])) merged[f] = otherSettings[f];
+  });
+  // O contador de faturas é sempre monótono — nunca deve recuar, nem sequer
+  // por causa da escolha de campo acima (dedupeInvoiceNumbers também o avança
+  // à parte, depois desta fusão).
+  merged.nextInvoice = Math.max(Number(baseSettings.nextInvoice)||1, Number(otherSettings.nextInvoice)||1);
+  merged._fieldMt = {...baseMt};
+  Object.keys(otherMt).forEach(f=>{ merged._fieldMt[f] = Math.max(otherMt[f], baseMt[f]||0); });
+  return merged;
+}
 function mergeDB(localDB, remoteDB){
   if(!localDB) return remoteDB;
   if(!remoteDB) return localDB;
@@ -898,13 +965,24 @@ function mergeDB(localDB, remoteDB){
         // funde normalmente (uniões + _mt) e só depois descarta tudo o que
         // seja de antes do reset — assim uma venda nova feita num aparelho
         // atrasado sobrevive, mas nada de anterior ao reset ressuscita.
-        merged[key] = mergeIdArray(baseVal, otherVal).filter(item=> typeof item._mt==='number' && item._mt >= resetAt);
+        merged[key] = mergeIdArray(baseVal, otherVal).filter(item=> recordEffectiveMt(item) >= resetAt);
       } else {
         merged[key] = resetAuthority[key];
       }
       return;
     }
-    if(idArray){ merged[key] = mergeIdArray(baseVal, otherVal); }
+    if(idArray){ merged[key] = mergeIdArray(baseVal, otherVal); return; }
+    if(key==='settings' && baseVal && otherVal && typeof baseVal==='object' && typeof otherVal==='object'){
+      merged[key] = mergeSettings(baseVal, otherVal); return;
+    }
+    if(key==='pettyCash' && baseVal && otherVal && typeof baseVal==='object' && typeof otherVal==='object'){
+      const baseEntries = Array.isArray(baseVal.fundEntries) ? baseVal.fundEntries : [];
+      const otherEntries = Array.isArray(otherVal.fundEntries) ? otherVal.fundEntries : [];
+      merged[key] = {...baseVal, fundEntries: mergeIdArray(baseEntries, otherEntries)}; return;
+    }
+    if(key==='serviceCategories' && Array.isArray(baseVal) && Array.isArray(otherVal)){
+      merged[key] = Array.from(new Set([...baseVal, ...otherVal])); return;
+    }
   });
   if(Array.isArray(merged.sales) && merged.settings){
     merged.settings = {...merged.settings};

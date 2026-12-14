@@ -1664,7 +1664,7 @@ RENDERERS.clientes = function(el){
   const dupGroups = admin ? findDuplicateClientGroups() : [];
   el.innerHTML = `
     <div class="section-head">
-      <div class="search-box">${ic('search',14)}<input placeholder="Pesquisar cliente..." value="${clienteSearch}" oninput="clienteSearch=this.value;navigate('clientes')"></div>
+      ${searchBoxHTML('cliente-search-input', clienteSearch, 'Pesquisar cliente...', 'clienteSearch', 'clientes')}
       <div class="actions">
         ${admin ? `<button class="btn ${dupGroups.length?'btn-danger':''}" onclick="openDuplicateClientsModal()">${ic('users',14)} Clientes duplicados${dupGroups.length?' ('+dupGroups.length+')':''}</button>` : ''}
         <button class="btn btn-bronze" onclick="openClientModal()">${ic('plus',14)} Novo cliente</button>

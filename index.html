@@ -438,6 +438,8 @@ const ICONS = {
   layers:'<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>',
   parcel:'<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/><path d="M7 5.5l10 5.5"/>',
   cartdown:'<circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2 3h2l2.4 12.2a2 2 0 0 0 2 1.6h8.8a2 2 0 0 0 2-1.6L21 7H6"/><path d="M17 1v7"/><path d="M14 5l3 3 3-3"/>',
+  bell:'<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a1.99 1.99 0 0 1-3.4 0"/>',
+  message:'<path d="M21 11.5a8.4 8.4 0 0 1-8.9 8.4 8.6 8.6 0 0 1-3.8-.9L3 21l1.9-5.7a8.3 8.3 0 0 1-1.1-4.3 8.4 8.4 0 0 1 8.9-8.4 8.5 8.5 0 0 1 8.3 8.2z"/>',
 };
 function ic(name,size=16){return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]||''}</svg>`;}
 function searchBoxHTML(id, value, placeholder, varName, page){
@@ -1379,7 +1381,10 @@ RENDERERS.agenda = function(el){
         <input type="date" value="${agendaDate}" class="field" style="padding:8px 10px;border:1px solid var(--line);border-radius:7px;" onchange="agendaDate=this.value;navigate('agenda')">
         <span style="font-size:13px;color:var(--ink-soft);text-transform:capitalize;">${fmtDateLong(agendaDate)}</span>
       </div>
-      <div class="actions"><button class="btn btn-bronze" onclick="openAppointmentModal()">${ic('plus',14)} Novo agendamento</button></div>
+      <div class="actions">
+        <button class="btn" onclick="openRemindersModal()">${ic('bell',14)} Lembretes de amanhã${(()=>{ const n=DB.appointments.filter(a=>a.date===addDays(today(),1) && a.status!=='cancelado').length; return n? ' ('+n+')' : ''; })()}</button>
+        <button class="btn btn-bronze" onclick="openAppointmentModal()">${ic('plus',14)} Novo agendamento</button>
+      </div>
     </div>
     <div class="table-wrap">
       <table><thead><tr><th>Hora</th><th>Cliente</th><th>Serviço</th><th>Categoria</th><th>Profissional</th><th>Estado</th><th></th></tr></thead>
@@ -1403,6 +1408,48 @@ RENDERERS.agenda = function(el){
     </div>
   `;
 };
+
+// Lembretes "semi-automáticos": não há servidor a correr 24h/dia, por isso a
+// app não consegue disparar mensagens sozinha. Em vez disso, mostra a lista
+// de amanhã com um link do WhatsApp já preenchido por cliente — a rececionista
+// só precisa de clicar e carregar em Enviar.
+function waPhoneDigits(phone){
+  let d = (phone||'').replace(/\D/g,'');
+  if(!d) return null;
+  if(d.startsWith('258')) return d;
+  if(d.startsWith('0')) d = d.slice(1);
+  return '258'+d;
+}
+function reminderMessage(clientFirstName, serviceName, timeStr){
+  return `Olá ${clientFirstName}! 😊 Isto é um lembrete da RNW Skin Renewal: tem marcação de ${serviceName} amanhã às ${timeStr}. Até já!`;
+}
+function openRemindersModal(){
+  const tomorrow = addDays(today(),1);
+  const appts = DB.appointments.filter(a=>a.date===tomorrow && a.status!=='cancelado').sort((a,b)=>a.time.localeCompare(b.time));
+  openModal('Lembretes de amanhã — '+fmtDateLong(tomorrow), `
+    <p style="font-size:12.5px;color:var(--ink-soft);margin-top:0;">O sistema não envia estas mensagens sozinho — clique em "Enviar WhatsApp" em cada linha para abrir o WhatsApp já com o número e o texto preenchidos, e depois é só carregar em Enviar lá.</p>
+    <div class="table-wrap">
+      <table><thead><tr><th>Hora</th><th>Cliente</th><th>Serviço</th><th>Telefone</th><th>Lembrete</th></tr></thead>
+      <tbody>
+        ${appts.map(a=>{
+          const s = serviceById(a.serviceId);
+          const c = DB.clients.find(x=>x.id===a.clientId);
+          const phoneDigits = c? waPhoneDigits(c.phone) : null;
+          const firstName = c? c.name.split(' ')[0] : 'Cliente';
+          const msg = reminderMessage(firstName, s?s.name:'serviço', a.time);
+          const link = phoneDigits ? `https://wa.me/${phoneDigits}?text=${encodeURIComponent(msg)}` : null;
+          return `<tr>
+            <td><strong>${a.time}</strong></td>
+            <td>${c?c.name:'—'}</td>
+            <td>${s?s.name:'—'}</td>
+            <td>${c&&c.phone?c.phone:'—'}</td>
+            <td>${link ? `<a class="btn btn-sm btn-primary" href="${link}" target="_blank" rel="noopener">${ic('message',13)} Enviar WhatsApp</a>` : `<span style="font-size:11.5px;color:var(--bad);">Sem telefone</span>`}</td>
+          </tr>`;
+        }).join('') || `<tr class="empty-row"><td colspan="5">Sem agendamentos para amanhã.</td></tr>`}
+      </tbody></table>
+    </div>
+  `, `<button class="btn" onclick="closeModal()">Fechar</button>`);
+}
 
 function openAppointmentModal(id){
   const appt = id ? DB.appointments.find(a=>a.id===id) : null;

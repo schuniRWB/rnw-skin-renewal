@@ -780,7 +780,7 @@ function bootstrapDB(company, admin){
   const {services, products} = seedCatalog();
   return {
     clients: [], professionals: [], services, products, clientPackages: [],
-    appointments: [], sales: [], stockMovements: [], expenses: [], cashSessions: [],
+    appointments: [], sales: [], stockMovements: [], expenses: [], cashSessions: [], saleDeletions: [],
     suppliers: [], serviceCategories: [...SERVICE_CATS_DEFAULT], pettyCash: {fundEntries:[]},
     customerOrders: [], purchaseOrders: [], cashMovements: [],
     users: [{id:uid(), name:admin.name, role:'Administrador', pin:admin.pin}],
@@ -806,6 +806,7 @@ function load(){
 function migrate(db){
   db._lastModified = db._lastModified || 0;
   db.financialResetAt = db.financialResetAt || 0;
+  db.saleDeletions = db.saleDeletions || [];
   db.appointments = db.appointments || [];
   db.expenses = db.expenses || [];
   db.suppliers = db.suppliers || [];
@@ -857,7 +858,7 @@ function migrate(db){
 // preço de um produto) não seja apagada só por o DOCUMENTO INTEIRO do outro
 // aparelho ter uma gravação mais recente — era isto que fazia um preço
 // recém-editado voltar a 0,00 MT quando outro aparelho sincronizava por perto.
-const MERGE_ID_ARRAY_FIELDS = ['appointments','sales','clients','products','services','professionals','expenses','customerOrders','purchaseOrders','clientPackages','stockMovements','cashMovements','reconciliations','suppliers','users','cashSessions'];
+const MERGE_ID_ARRAY_FIELDS = ['appointments','sales','clients','products','services','professionals','expenses','customerOrders','purchaseOrders','clientPackages','stockMovements','cashMovements','reconciliations','suppliers','users','cashSessions','saleDeletions'];
 let _mtBaseline = {};
 // Grava o estado atual de cada registo (sem contar o próprio _mt) para poder
 // detetar, na próxima gravação, quais registos mudaram NESTE aparelho desde
@@ -1086,6 +1087,15 @@ function mergeDB(localDB, remoteDB){
   if(Array.isArray(merged.sales) && merged.settings){
     merged.settings = {...merged.settings};
     dedupeInvoiceNumbers(merged.sales, merged.settings);
+  }
+  // Uma venda apagada por um administrador nunca pode "ressuscitar" vinda de
+  // um aparelho atrasado que ainda tinha a cópia local antiga — o registo da
+  // eliminação (saleDeletions) funciona como "marca de apagado": se o id da
+  // venda consta lá, é removida da lista final de vendas, mesmo que um dos
+  // lados ainda a tivesse.
+  if(Array.isArray(merged.sales) && Array.isArray(merged.saleDeletions) && merged.saleDeletions.length){
+    const deletedIds = new Set(merged.saleDeletions.map(d=>d.saleId));
+    merged.sales = merged.sales.filter(s=>!deletedIds.has(s.id));
   }
   merged._lastModified = Math.max(localDB._lastModified||0, remoteDB._lastModified||0);
   merged.financialResetAt = resetAt;
@@ -2661,6 +2671,7 @@ function renderVendaSearch(){
           <td style="white-space:nowrap;">
             <button class="btn btn-sm" onclick="reprintSale('${s.id}')">Reimprimir</button>
             ${isAdmin()?`<button class="btn btn-sm" onclick="openEditSaleModal('${s.id}')">Corrigir</button>`:''}
+            ${isAdmin()?`<button class="btn btn-sm btn-danger" onclick="openDeleteSaleModal('${s.id}')">Apagar</button>`:''}
           </td>
         </tr>`).join('') || `<tr class="empty-row"><td colspan="7">Nenhuma venda encontrada${showAll?'':` para "${vendaSearchQuery}"`}.</td></tr>`}
       </tbody></table>
@@ -3583,15 +3594,103 @@ RENDERERS.relatorios = function(el){
           <td style="white-space:nowrap;">
             <button class="btn btn-sm" onclick="reprintSale('${s.id}')">Reimprimir</button>
             <button class="btn btn-sm" onclick="openEditSaleModal('${s.id}')">Corrigir</button>
+            ${isAdmin()?`<button class="btn btn-sm btn-danger" onclick="openDeleteSaleModal('${s.id}')">Apagar</button>`:''}
           </td>
         </tr>`).join('') || `<tr class="empty-row"><td colspan="8">Sem vendas registadas no período.</td></tr>`}
       </tbody></table>
     </div>
+    ${isAdmin() && DB.saleDeletions.length ? `
+    <div class="section-head" style="margin-top:24px;"><h2>Vendas apagadas</h2></div>
+    <div class="table-wrap">
+      <table><thead><tr><th>Nº</th><th>Data da venda</th><th>Cliente</th><th>Valor</th><th>Apagada por</th><th>Quando</th><th>Motivo</th></tr></thead>
+      <tbody>
+        ${[...DB.saleDeletions].sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt)).map(d=>`<tr>
+          <td>${String(d.invoice).padStart(5,'0')}</td>
+          <td>${fmtDate(d.date)} ${d.time}</td>
+          <td>${d.clientName}</td>
+          <td><strong>${fmt(d.total)}</strong></td>
+          <td>${d.deletedBy}</td>
+          <td>${fmtDate(d.deletedAt.slice(0,10))} ${d.deletedAt.slice(11,16)}</td>
+          <td>${d.reason}</td>
+        </tr>`).join('')}
+      </tbody></table>
+    </div>` : ''}
   `;
 };
 function reprintSale(id){
   const sale = DB.sales.find(s=>s.id===id);
   if(sale) printReceipt(sale);
+}
+
+/* ---- Apagar venda (Administrador) — para vendas repetidas por engano ou erradas.
+   A venda é removida de DB.sales (por isso o caixa, o faturamento e a
+   contabilidade, que são todos calculados a partir de DB.sales, atualizam-se
+   logo, sem mais nenhum passo), o stock é restituído, e fica um registo
+   permanente em DB.saleDeletions (quem apagou, quando e porquê) que também
+   funciona como "marca de apagado" para a fusão entre aparelhos — ver
+   mergeDB(). ---- */
+function openDeleteSaleModal(id){
+  if(!isAdmin()){ toast('Só um Administrador pode apagar uma venda.','bad'); return; }
+  const sale = DB.sales.find(s=>s.id===id);
+  if(!sale) return;
+  const hasPackage = sale.items.some(i=>i.isPackage);
+  openModal('Apagar venda Nº '+String(sale.invoice).padStart(5,'0'), `
+    <p style="font-size:12.5px;color:var(--ink-soft);margin-top:0;">
+      ${fmtDate(sale.date)} ${sale.time} — ${sale.clientId? clientName(sale.clientId) : 'Cliente avulso'} — <strong>${fmt(sale.total)}</strong>
+    </p>
+    <p style="font-size:12.5px;">Esta venda será removida do caixa, do faturamento e da contabilidade. O stock dos produtos/consumíveis desta venda é devolvido automaticamente. Fica registado nos relatórios que foi apagada, por quem e porquê — esta ação não pode ser desfeita.</p>
+    ${hasPackage? `<p style="font-size:12px;color:var(--bad);">⚠️ Esta venda incluiu um pacote de sessões. Se o cliente já usou alguma sessão desse pacote, pode ser necessário ajustar isso manualmente em Clientes.</p>` : ''}
+    <div class="field" style="margin-bottom:0;"><label>Motivo (obrigatório)</label><textarea id="del-reason" rows="2" placeholder="Ex.: venda duplicada por engano / valor errado"></textarea></div>
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-danger" style="border-color:var(--bad)" onclick="confirmDeleteSale('${id}')">Apagar venda</button>`);
+}
+function confirmDeleteSale(id){
+  const reasonEl = document.getElementById('del-reason');
+  const reason = reasonEl ? reasonEl.value.trim() : '';
+  if(!reason){ toast('Indique o motivo da eliminação.','bad'); return; }
+  deleteSale(id, reason);
+}
+function deleteSale(id, reason){
+  const sale = DB.sales.find(s=>s.id===id);
+  if(!sale) return;
+  // devolve o stock desta venda (produtos vendidos diretamente + consumíveis de serviços)
+  sale.items.forEach(item=>{
+    if(item.type==='product' && item.refId){
+      const p = productById(item.refId);
+      if(p){
+        p.stock += item.qty;
+        DB.stockMovements.push({id:uid(), productId:p.id, type:'entrada', qty:item.qty, reason:'Anulação da venda Nº '+String(sale.invoice).padStart(5,'0')+' (apagada)', date:today()});
+      }
+    }
+    if(item.type==='service' && item.refId){
+      const svc = serviceById(item.refId);
+      if(svc && svc.consumables && svc.consumables.length){
+        svc.consumables.forEach(c=>{
+          const cp = productById(c.productId);
+          if(cp){
+            const used = c.qty*item.qty;
+            cp.stock += used;
+            DB.stockMovements.push({id:uid(), productId:cp.id, type:'entrada', qty:used, reason:'Anulação da venda Nº '+String(sale.invoice).padStart(5,'0')+' (apagada) — consumo do serviço: '+svc.name, date:today()});
+          }
+        });
+      }
+    }
+  });
+  // se esta venda veio de uma encomenda de cliente já marcada como "Entregue", volta ao estado anterior
+  if(sale.orderId){
+    const o = DB.customerOrders.find(x=>x.id===sale.orderId);
+    if(o && o.status==='Entregue') o.status = 'Chegou';
+  }
+  DB.saleDeletions.push({
+    id: uid(), saleId: sale.id, invoice: sale.invoice, total: sale.total,
+    clientId: sale.clientId||null, clientName: sale.clientId? clientName(sale.clientId) : 'Cliente avulso',
+    date: sale.date, time: sale.time,
+    items: sale.items.map(i=>({name:i.name, qty:i.qty, price:i.price})),
+    deletedAt: new Date().toISOString(), deletedBy: session? session.name : '—', reason,
+  });
+  DB.sales = DB.sales.filter(s=>s.id!==id);
+  save(); closeModal();
+  toast('Venda Nº '+String(sale.invoice).padStart(5,'0')+' apagada. O caixa e os relatórios já refletem a remoção.','bad');
+  navigate(currentPage);
 }
 
 /* ---- Corrigir venda (Administrador) — edita uma fatura já emitida sem duplicar o número ---- */

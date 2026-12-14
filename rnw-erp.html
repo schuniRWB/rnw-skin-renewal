@@ -14,6 +14,10 @@
 <!-- Firebase (usado apenas se FIREBASE_CONFIG estiver preenchido mais abaixo; se falhar a carregar por falta de rede, a app continua a funcionar 100% offline com armazenamento local) -->
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+<!-- Usada só para gerar a cópia de segurança em Excel (Configurações). Se falhar
+     a carregar por falta de rede, o botão de Excel fica indisponível mas o
+     resto da app continua a funcionar normalmente. -->
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
 :root{
   --wall:#B9AD9C;
@@ -3446,6 +3450,74 @@ function exportBackup(){
   a.click(); URL.revokeObjectURL(url);
   toast('Cópia de segurança exportada.');
 }
+// Cópia de segurança legível, em Excel — uma folha por tipo de dado, com os
+// nomes já traduzidos (cliente, serviço, produto, profissional) em vez dos
+// ids internos, para poder ser aberta e consultada por qualquer pessoa, não
+// só re-importada pelo sistema.
+function exportBackupExcel(){
+  if(typeof XLSX === 'undefined'){
+    toast('Não foi possível carregar a ferramenta de Excel — verifique a ligação à internet e tente novamente.','bad');
+    return;
+  }
+  const prodName = id => { const p = DB.products.find(x=>x.id===id); return p? p.name : '—'; };
+  const servName = id => { const s = DB.services.find(x=>x.id===id); return s? s.name : '—'; };
+  const profName = id => { const p = DB.professionals.find(x=>x.id===id); return p? p.name : '—'; };
+  const suppName = id => { const s = DB.suppliers.find(x=>x.id===id); return s? s.name : '—'; };
+
+  const wb = XLSX.utils.book_new();
+  const addSheet = (name, rows) => {
+    const ws = XLSX.utils.json_to_sheet(rows.length? rows : [{}]);
+    XLSX.utils.book_append_sheet(wb, ws, name.slice(0,31));
+  };
+
+  addSheet('Vendas', DB.sales.map(s=>({
+    Fatura: s.invoice, Data: s.date, Hora: s.time,
+    Cliente: s.clientId? clientName(s.clientId) : 'Cliente avulso',
+    Itens: (s.items||[]).map(i=>`${i.qty}x ${i.name}`).join('; '),
+    Subtotal: s.subtotal, Desconto: s.discount, Total: s.total,
+    'Método(s) de pagamento': (s.payments||[]).map(p=>`${p.method}: ${p.amount}`).join('; ') || s.paymentMethod,
+    'Em aberto (parcelas)': (s.installments||[]).filter(i=>i.status==='pendente').reduce((a,i)=>a+i.amount,0) || '',
+    Emitido_por: s.issuedBy, Corrigida: s.corrected? 'Sim' : '',
+  })));
+
+  addSheet('Clientes', DB.clients.map(c=>({
+    Nome: c.name, Telefone: c.phone||'', Email: c.email||'', Aniversário: c.birthday||'',
+    'Super Cliente': c.superClient? 'Sim' : '', 'Cliente Especial': c.special? 'Sim' : '',
+    Notas: c.notes||'', Desde: c.createdAt||'',
+  })));
+
+  addSheet('Produtos', DB.products.map(p=>({
+    Nome: p.name, Categoria: p.category, 'Preço de venda': p.price, 'Custo (MT)': p.cost,
+    Stock: p.stock, 'Stock mínimo': p.minStock, Unidade: p.unit,
+    Fornecedor: p.supplierId? suppName(p.supplierId) : '', 'Código de barras': p.barcode||'',
+    'Validade': p.expiryDate||'',
+  })));
+
+  addSheet('Serviços', DB.services.map(s=>({
+    Nome: s.name, Categoria: s.category, Tipo: s.type,
+    'Duração (min)': s.duration,
+    Preço: s.type==='pacote'? s.packagePrice : s.price,
+    'Sessões (pacote)': s.type==='pacote'? s.packageSessions : '',
+  })));
+
+  addSheet('Despesas', DB.expenses.map(e=>({
+    Data: e.date, Descrição: e.description, Categoria: e.category, Valor: e.amount,
+    'Pago com': e.paymentSource, 'Tem IVA': e.hasVat? 'Sim' : '', 'Valor IVA': e.vatAmount||'',
+  })));
+
+  addSheet('Agendamentos', DB.appointments.map(a=>({
+    Data: a.date, Hora: a.time,
+    Cliente: a.clientId? clientName(a.clientId) : '',
+    Serviço: a.serviceId? servName(a.serviceId) : '',
+    Profissional: a.professionalId? profName(a.professionalId) : '',
+    Estado: a.status, Notas: a.notes||'',
+  })));
+
+  addSheet('Fornecedores', (DB.suppliers||[]).map(s=>({ Nome: s.name, Telefone: s.phone||'', Notas: s.notes||'' })));
+
+  XLSX.writeFile(wb, 'rnw-backup-'+today()+'.xlsx');
+  toast('Cópia de segurança (Excel) exportada.');
+}
 
 /* =========================================================================
    UTILIZADORES (apenas Administrador)
@@ -4027,6 +4099,13 @@ RENDERERS.config = function(el){
         <tr><td style="padding:3px 0;color:var(--ink-soft);">Produtos</td><td style="padding:3px 0;text-align:right;">${DB.products.length}</td></tr>
         <tr><td style="padding:3px 0;color:var(--ink-soft);">Agendamentos</td><td style="padding:3px 0;text-align:right;">${DB.appointments.length}</td></tr>
       </table>
+    </div>
+    <div class="panel" style="max-width:480px;">
+      <h3 style="margin-top:0;font-size:14px;">Cópia de segurança</h3>
+      <p style="font-size:12px;color:var(--ink-soft);margin:0 0 10px;">Gera um ficheiro Excel (.xlsx) com uma folha para cada tipo de dado — vendas, clientes, produtos, serviços, despesas e agendamentos — pronto para abrir e guardar fora do sistema.</p>
+      <button class="btn btn-primary" onclick="exportBackupExcel()">${ic('box',14)} Exportar cópia de segurança (Excel)</button>
+      <button class="btn btn-sm" style="margin-left:8px;" onclick="exportBackup()">${ic('box',13)} Exportar em JSON</button>
+      <p style="font-size:11px;color:var(--ink-soft);margin-top:10px;">Recomenda-se exportar o Excel regularmente (ex.: uma vez por semana) e guardar numa pasta própria, fora deste computador (pen, Google Drive, e-mail, etc.).</p>
     </div>
     <div class="panel" style="max-width:480px;">
       <h3 style="margin-top:0;font-size:14px;">Dados da empresa</h3>

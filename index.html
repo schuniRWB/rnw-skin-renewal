@@ -552,9 +552,24 @@ function updateSyncBadge(state){
   el.className = 'sync-badge '+cls;
   el.innerHTML = `<span class="dot"></span><span class="label">${label}</span>`;
 }
+// O Firebase/Firestore tem um limite de 1 MB por documento. Com um catálogo grande,
+// as fotos dos produtos (mesmo já reduzidas) somadas facilmente ultrapassam esse
+// limite sozinhas — foi o que aconteceu na prática (261 produtos = mais de 1 MB só
+// em fotos) e fazia o envio para a nuvem falhar silenciosamente, ficando preso para
+// sempre em "A sincronizar" sem vendas, caixa nem agendamentos novos chegarem a
+// sincronizar. Por isso as fotos nunca são enviadas para a nuvem: ficam guardadas
+// só no aparelho onde foram carregadas (ver também o comentário em mergeIdArray,
+// que impede a sincronização de apagar essa foto local).
+function dbForSync(db){
+  const copy = {...db};
+  if(Array.isArray(copy.products)){
+    copy.products = copy.products.map(p => p && p.photo ? {...p, photo:''} : p);
+  }
+  return copy;
+}
 function pushToFirebase(){
   if(!fbDocRef) return;
-  fbDocRef.set({db: JSON.stringify(DB), updatedAt: firebase.firestore.FieldValue.serverTimestamp()})
+  fbDocRef.set({db: JSON.stringify(dbForSync(DB)), updatedAt: firebase.firestore.FieldValue.serverTimestamp()})
     .then(()=>updateSyncBadge('online'))
     .catch(()=>updateSyncBadge('offline'));
 }
@@ -907,15 +922,27 @@ function mergeIdArray(baseVal, otherVal){
     const b = baseById.get(id), o = otherById.get(id);
     if(b && o){
       const hasB = typeof b._mt==='number', hasO = typeof o._mt==='number';
+      let winner;
       if(hasB || hasO){
         // Basta UM dos dois lados ter um carimbo real de edição para decidir
         // — um registo intocado (sem carimbo) do outro lado nunca deve ganhar
         // só por pertencer ao "documento base": era exactamente isto que
         // fazia um preço de produto recém-editado voltar ao valor antigo.
-        result.push(recordEffectiveMt(o) >= recordEffectiveMt(b) ? o : b);
+        winner = recordEffectiveMt(o) >= recordEffectiveMt(b) ? o : b;
       } else {
-        result.push(b); // nenhum lado tem carimbo: mantém o comportamento anterior (lado "base" prevalece)
+        winner = b; // nenhum lado tem carimbo: mantém o comportamento anterior (lado "base" prevalece)
       }
+      // A foto do produto nunca é enviada para a nuvem (ver pushToFirebase) —
+      // é só local a cada aparelho, para a base de dados partilhada não
+      // ultrapassar o limite de tamanho do Firebase. Por isso, se o lado
+      // "vencedor" não tiver foto mas o outro lado tiver, mantém essa foto em
+      // vez de a apagar — caso contrário, uma simples alteração de preço
+      // feita noutro aparelho apagava a foto guardada neste.
+      if(winner.photo===undefined || winner.photo===''){
+        const loser = winner===o ? b : o;
+        if(loser && loser.photo) winner = {...winner, photo: loser.photo};
+      }
+      result.push(winner);
     } else {
       result.push(b || o);
     }

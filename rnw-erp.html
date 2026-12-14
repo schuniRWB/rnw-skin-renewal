@@ -477,7 +477,26 @@ function parseExpenseSource(src){
 // computadores em Configurações → "Diagnóstico de sincronização" — quando
 // dois aparelhos mostram uma versão diferente, um deles ainda não recebeu a
 // atualização (não é um novo bug). Atualizar a cada entrega.
-const APP_BUILD = '2026-12-13 18:55 — correção de faturas duplicadas';
+const APP_BUILD = '2026-12-14 13:25 — correção crítica de fusão de dados + clientes duplicados';
+// Esta descrição em texto (acima) depende de eu lembrar-me de a atualizar em
+// cada correção — e já esqueci uma vez. Para nunca mais depender só disso,
+// calcula-se também uma "impressão digital" automática do próprio ficheiro
+// (um hash do seu código-fonte), que muda sozinha sempre que QUALQUER
+// alteração é feita, sem ninguém ter de lembrar de nada. Comparar esta
+// impressão entre aparelhos é a forma 100% fiável de saber se estão todos
+// com exatamente o mesmo ficheiro — a descrição em texto continua a servir
+// só para dizer, em palavras, o que mudou por último.
+let BUILD_HASH = 'a calcular...';
+async function computeBuildHash(){
+  try{
+    const res = await fetch(location.href, {cache:'no-store'});
+    const text = await res.text();
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    const hex = Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
+    BUILD_HASH = hex.slice(0,10);
+  }catch(e){ BUILD_HASH = 'indisponível (sem acesso ao próprio ficheiro)'; }
+  if(currentPage==='config') navigate('config');
+}
 const PRODUCT_CATS = ['Pele','Cabelo','Corpo','Suplementação'];
 const COST_CURRENCIES = {MT:'MT — Metical', EUR:'EUR — Euro', USD:'USD — Dólar americano', ZAR:'ZAR — Rand sul-africano'};
 const SERVICE_CATS_DEFAULT = ['Depilação a Laser','Microagulhamento','Limpeza de Pele'];
@@ -4302,9 +4321,10 @@ RENDERERS.config = function(el){
   el.innerHTML = `
     <div class="panel" style="max-width:480px;border-color:var(--good);">
       <h3 style="margin-top:0;font-size:14px;">Diagnóstico de sincronização</h3>
-      <p style="font-size:12px;color:var(--ink-soft);margin:0 0 8px;">Compare este painel entre os computadores — se mostrarem uma "Versão instalada" diferente, ou números bem diferentes de vendas/clientes, é sinal de que um deles ainda não atualizou ou ainda não sincronizou, e não de um novo erro.</p>
+      <p style="font-size:12px;color:var(--ink-soft);margin:0 0 8px;">Compare este painel entre os computadores — se mostrarem um "Código do ficheiro" diferente, ou números bem diferentes de vendas/clientes, é sinal de que um deles ainda não atualizou ou ainda não sincronizou, e não de um novo erro. O código do ficheiro muda sozinho sempre que há qualquer correção — é a forma mais segura de comparar, mais do que a descrição em palavras.</p>
       <table style="width:100%;font-size:12.5px;border-collapse:collapse;">
-        <tr><td style="padding:3px 0;color:var(--ink-soft);">Versão instalada</td><td style="padding:3px 0;text-align:right;font-weight:600;">${APP_BUILD}</td></tr>
+        <tr><td style="padding:3px 0;color:var(--ink-soft);">Código do ficheiro</td><td style="padding:3px 0;text-align:right;font-weight:600;font-family:monospace;">${BUILD_HASH}</td></tr>
+        <tr><td style="padding:3px 0;color:var(--ink-soft);">Última correção (descrição)</td><td style="padding:3px 0;text-align:right;">${APP_BUILD}</td></tr>
         <tr><td style="padding:3px 0;color:var(--ink-soft);">Última gravação neste aparelho</td><td style="padding:3px 0;text-align:right;">${DB._lastModified ? new Date(DB._lastModified).toLocaleString('pt-PT') : '—'}</td></tr>
         <tr><td style="padding:3px 0;color:var(--ink-soft);">Vendas registadas</td><td style="padding:3px 0;text-align:right;font-weight:600;">${DB.sales.length}</td></tr>
         <tr><td style="padding:3px 0;color:var(--ink-soft);">Clientes</td><td style="padding:3px 0;text-align:right;">${DB.clients.length}</td></tr>
@@ -4496,6 +4516,7 @@ document.getElementById('setup-logo').src = LOGO_B64;
 setupPWA();
 updateSyncBadge('local');
 initFirebaseAndBoot();
+computeBuildHash();
 function finishSetup(){
   const err = document.getElementById('setup-err');
   const companyName = document.getElementById('s-company').value.trim();

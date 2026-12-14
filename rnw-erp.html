@@ -1642,10 +1642,14 @@ let clienteSearch = '';
 RENDERERS.clientes = function(el){
   const admin = isAdmin();
   const list = DB.clients.filter(c=> c.name.toLowerCase().includes(clienteSearch.toLowerCase()) || (c.phone||'').includes(clienteSearch));
+  const dupGroups = admin ? findDuplicateClientGroups() : [];
   el.innerHTML = `
     <div class="section-head">
       <div class="search-box">${ic('search',14)}<input placeholder="Pesquisar cliente..." value="${clienteSearch}" oninput="clienteSearch=this.value;navigate('clientes')"></div>
-      <div class="actions"><button class="btn btn-bronze" onclick="openClientModal()">${ic('plus',14)} Novo cliente</button></div>
+      <div class="actions">
+        ${admin ? `<button class="btn ${dupGroups.length?'btn-danger':''}" onclick="openDuplicateClientsModal()">${ic('users',14)} Clientes duplicados${dupGroups.length?' ('+dupGroups.length+')':''}</button>` : ''}
+        <button class="btn btn-bronze" onclick="openClientModal()">${ic('plus',14)} Novo cliente</button>
+      </div>
     </div>
     <div class="table-wrap">
       <table><thead><tr><th>Nome</th><th>Telefone</th><th>Email</th><th>Pacotes ativos</th><th>Cliente desde</th><th></th></tr></thead>
@@ -1712,6 +1716,89 @@ function deleteClient(id){
     DB.clients = DB.clients.filter(c=>c.id!==id);
     save(); toast('Cliente eliminado.','bad'); navigate('clientes');
   });
+}
+
+// Clientes duplicados — descoberto a 2026-12-14 (vídeo mostrando o mesmo
+// cliente, com o mesmo telefone, aparecendo duas vezes na lista): consequência
+// residual dos problemas de sincronização dos dias anteriores — o MESMO
+// cliente real foi criado de forma independente em dois aparelhos diferentes
+// antes de sincronizarem um com o outro, e por terem ids diferentes nunca
+// foram "o mesmo registo" aos olhos da fusão por id (exatamente como
+// aconteceu com os números de fatura, mas sem um contador para apanhar).
+// Agrupa por telefone (sinal forte, quando preenchido) e, quando falta o
+// telefone dos dois lados, pelo nome exato — nunca funde sozinho: só agrupa
+// candidatos e deixa a decisão final ao Administrador.
+function normPhone(phone){ return (phone||'').replace(/\D/g,''); }
+function findDuplicateClientGroups(){
+  const byPhone = new Map(), byName = new Map();
+  DB.clients.forEach(c=>{
+    const p = normPhone(c.phone);
+    if(p){
+      if(!byPhone.has(p)) byPhone.set(p, []);
+      byPhone.get(p).push(c);
+    } else {
+      const n = (c.name||'').trim().toLowerCase();
+      if(!n) return;
+      if(!byName.has(n)) byName.set(n, []);
+      byName.get(n).push(c);
+    }
+  });
+  const groups = [];
+  byPhone.forEach(g=>{ if(g.length>1) groups.push(g); });
+  byName.forEach(g=>{ if(g.length>1) groups.push(g); });
+  // O mesmo cliente nunca deve aparecer em dois grupos — groups vem direto dos
+  // Maps acima, que já particionam por telefone OU por nome (nunca ambos).
+  return groups.sort((a,b)=> b.length-a.length);
+}
+function clientHistoryCount(id){
+  return DB.appointments.filter(a=>a.clientId===id).length
+    + DB.sales.filter(s=>s.clientId===id).length
+    + DB.clientPackages.filter(p=>p.clientId===id).length;
+}
+function mergeClientsGroup(keepId, dupIds){
+  const keep = DB.clients.find(c=>c.id===keepId);
+  if(!keep) return;
+  const dups = dupIds.filter(id=>id!==keepId);
+  dups.forEach(dupId=>{
+    const dup = DB.clients.find(c=>c.id===dupId);
+    if(!dup) return;
+    // Transfere todo o histórico (marcações, vendas, pacotes, sinais de
+    // encomenda) do duplicado para o cliente que fica.
+    DB.appointments.forEach(a=>{ if(a.clientId===dupId) a.clientId=keepId; });
+    DB.sales.forEach(s=>{ if(s.clientId===dupId) s.clientId=keepId; });
+    DB.clientPackages.forEach(p=>{ if(p.clientId===dupId) p.clientId=keepId; });
+    DB.customerOrders.forEach(o=>{ if(o.clientId===dupId) o.clientId=keepId; });
+    DB.cashMovements.forEach(m=>{ if(m.relatedClientId===dupId) m.relatedClientId=keepId; });
+    // Preenche no sobrevivente qualquer campo que lhe falte e o duplicado tinha.
+    ['phone','email','birthday','notes'].forEach(f=>{ if(!keep[f] && dup[f]) keep[f]=dup[f]; });
+    if(dup.special) keep.special = true;
+    if(dup.superClient) keep.superClient = true;
+  });
+  DB.clients = DB.clients.filter(c=> c.id===keepId || !dups.includes(c.id));
+  save();
+  toast('Clientes fundidos — histórico transferido para "'+keep.name+'".');
+}
+function openDuplicateClientsModal(){
+  const groups = findDuplicateClientGroups();
+  openModal('Clientes duplicados'+(groups.length?' ('+groups.length+')':''), `
+    <p style="font-size:12.5px;color:var(--ink-soft);margin-top:0;">Estes conjuntos de clientes têm o mesmo telefone (ou, quando não há telefone registado, o mesmo nome) — provavelmente a mesma pessoa criada duas vezes em aparelhos diferentes. Escolha qual fica e carregue em "Fundir" — o histórico de marcações, vendas e pacotes dos outros passa todo para o que ficar, e os duplicados são removidos.</p>
+    ${groups.length? groups.map((g,gi)=>{
+      const defaultKeep = [...g].sort((a,b)=> clientHistoryCount(b.id)-clientHistoryCount(a.id) || (a.createdAt||'').localeCompare(b.createdAt||''))[0];
+      return `<div class="panel" style="margin-bottom:10px;">
+        <div style="font-size:12px;color:var(--ink-soft);margin-bottom:6px;">${g[0].phone ? 'Mesmo telefone: '+g[0].phone : 'Mesmo nome: "'+g[0].name+'"'}</div>
+        ${g.map(c=>`<label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:13px;">
+          <input type="radio" name="dupkeep-${gi}" value="${c.id}" ${c.id===defaultKeep.id?'checked':''}>
+          <span><strong>${c.name}</strong> ${c.phone?'— '+c.phone:''} — criado em ${fmtDate(c.createdAt)} — ${clientHistoryCount(c.id)} registo(s) associado(s)</span>
+        </label>`).join('')}
+        <button class="btn btn-sm btn-primary" style="margin-top:8px;" onclick="(function(){
+          const sel = document.querySelector('input[name=dupkeep-${gi}]:checked');
+          if(!sel) return;
+          mergeClientsGroup(sel.value, ${JSON.stringify(g.map(c=>c.id))});
+          closeModal(); openDuplicateClientsModal();
+        })()">Fundir este grupo</button>
+      </div>`;
+    }).join('') : `<p style="font-size:13px;color:var(--good);">Não foram encontrados clientes duplicados.</p>`}
+  `, `<button class="btn" onclick="closeModal();navigate('clientes');">Fechar</button>`);
 }
 function openClientProfile(id){
   const c = DB.clients.find(x=>x.id===id);

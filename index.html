@@ -452,7 +452,16 @@ function searchBoxHTML(id, value, placeholder, varName, page){
 }
 
 const PAY_METHODS = ['Numerário','M-Pesa','E-Mola','Cartão POS','Transferência','Pagamento Parcelado','Crédito (Super Cliente)','Venda a Crédito'];
-const CASH_FORMS = ['Numerário','M-Pesa','E-Mola','Transferência Bancária'];
+const CASH_FORMS = ['Numerário','M-Pesa','E-Mola','Cartão POS','Transferência Bancária'];
+// Formas de pagamento "eletrónicas" (não-numerário) que também entram no saldo do
+// caixa, cada uma discriminada separadamente — usado para destacar na evidência do
+// fecho que o total não é só o numerário físico contado na gaveta.
+const ELECTRONIC_CASH_FORMS = ['M-Pesa','E-Mola','Cartão POS'];
+// O método de pagamento registado numa venda chama-se "Transferência", mas a forma
+// de caixa/despesa equivalente chama-se "Transferência Bancária" — mesmo canal, nome
+// histórico diferente. Este mapa garante que uma venda paga por transferência entra
+// no canal certo do saldo do caixa (sem isto, essas vendas "desapareciam" do caixa).
+const CASH_FORM_ALIASES = {'Transferência':'Transferência Bancária'};
 const PETTY_FORMS = ['Numerário','M-Pesa','E-Mola'];
 function expenseSourceOptionsHTML(selected){
   const opt = (v)=>`<option value="${v}" ${selected===v?'selected':''}>${v}</option>`;
@@ -834,7 +843,7 @@ function migrate(db){
   db.clients.forEach(c=>{ if(c.special==null) c.special = false; if(c.superClient==null) c.superClient = false; });
   db.stockMovements.forEach(m=>{ if(m.supplierId===undefined) m.supplierId = null; });
   db.products.forEach(p=>{ if(p.supplierId===undefined) p.supplierId = null; });
-  db.sales.forEach(s=>{ if(!s.installments) s.installments = []; if(s.issuedBy===undefined) s.issuedBy=''; if(s.notes===undefined) s.notes=''; if(s.editedBy===undefined) s.editedBy=''; if(s.editedAt===undefined) s.editedAt=''; });
+  db.sales.forEach(s=>{ if(!s.installments) s.installments = []; if(s.issuedBy===undefined) s.issuedBy=''; if(s.notes===undefined) s.notes=''; if(s.editedBy===undefined) s.editedBy=''; if(s.editedAt===undefined) s.editedAt=''; if(s.backdated===undefined) s.backdated=false; if(s.backdatedReason===undefined) s.backdatedReason=''; if(s.backdatedBy===undefined) s.backdatedBy=''; if(s.backdatedAt===undefined) s.backdatedAt=''; });
   db.pettyCash = db.pettyCash || {fundEntries:[]};
   db.pettyCash.fundEntries.forEach(f=>{ if(!f.form) f.form = 'Numerário'; });
   const OLD_SOURCE_MAP = {'Numerário (Caixa)':'Caixa (Numerário)','Petty Cash':'Petty Cash (Numerário)','Transferência Bancária':'Caixa (Transferência Bancária)','M-Pesa':'Caixa (M-Pesa)','E-Mola':'Caixa (E-Mola)'};
@@ -2723,7 +2732,7 @@ function renderVendaSearch(){
       <table><thead><tr><th>Nº</th><th>Data</th><th>Cliente</th><th>Documento</th><th>Pagamento</th><th>Total</th><th></th></tr></thead>
       <tbody>
         ${results.map(s=>`<tr>
-          <td>${String(s.invoice).padStart(5,'0')}${s.editedBy?` <span class="tag tag-warn">Corrigida</span>`:''}</td>
+          <td>${String(s.invoice).padStart(5,'0')}${s.backdated?` <span class="tag tag-warn" title="Lançada retroativamente por ${s.backdatedBy} — ${s.backdatedReason}">Retroativa</span>`:''}${s.editedBy?` <span class="tag tag-warn">Corrigida</span>`:''}</td>
           <td>${fmtDate(s.date)} ${s.time}</td>
           <td>${s.clientId? clientName(s.clientId) : 'Cliente avulso'}</td>
           <td>${s.docType||'Fatura-Recibo'}</td>
@@ -2821,6 +2830,17 @@ function openCheckoutModal(){
       ${cart.map(i=>`<div style="display:flex;justify-content:space-between;font-size:12.5px;padding:5px 0;"><span>${i.qty}x ${i.name}</span><span>${fmt(i.price*i.qty)}</span></div>`).join('')}
     </div>
     <div class="field"><label>Desconto (MT)</label><input type="number" id="f-discount" value="0" oninput="renderPaymentSplit()"></div>
+    ${isAdmin()? `<div class="field" style="background:var(--cream);border-radius:8px;padding:10px 14px;">
+      <label style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:12.5px;"><input type="checkbox" id="f-backdate-toggle" onchange="toggleBackdate()" style="width:auto;"> Lançar com data retroativa (venda feita offline / falha de sincronização)</label>
+      <div id="f-backdate-wrap" style="display:none;margin-top:10px;">
+        <div class="field-row cols-2">
+          <div class="field" style="margin-bottom:8px;"><label>Data real da venda</label><input type="date" id="f-backdate-date" value="${today()}" max="${today()}"></div>
+          <div class="field" style="margin-bottom:8px;"><label>Hora (aprox.)</label><input type="time" id="f-backdate-time" value="${nowTime()}"></div>
+        </div>
+        <div class="field" style="margin-bottom:0;"><label>Motivo (obrigatório — porquê lançar esta venda agora)</label><textarea id="f-backdate-reason" rows="2" placeholder="Ex.: venda feita em papel durante a falha de sincronização de 12/12; cliente tem o recibo físico Nº..."></textarea></div>
+        <p style="font-size:10.5px;color:var(--ink-soft);margin:6px 0 0;">A venda fica marcada como "Retroativa", com o motivo e quem a lançou visíveis em Relatórios → Vendas retroativas. O stock é atualizado e o valor entra no caixa e na contabilidade da data real escolhida.</p>
+      </div>
+    </div>` : ''}
     ${checkoutDepositContext? `<div style="background:var(--cream);border-radius:8px;padding:10px 14px;margin-bottom:13px;font-size:12px;">
       <div style="display:flex;justify-content:space-between;"><span>Total da venda</span><span id="co-total-line">—</span></div>
       <div style="display:flex;justify-content:space-between;color:var(--good);"><span>Sinal já pago (${checkoutDepositContext.depositMethod||''})</span><span id="co-deposit-line">− ${fmt(checkoutDepositContext.depositApplied)}</span></div>
@@ -2868,6 +2888,11 @@ function openCheckoutModal(){
     </div>
   `, `<button class="btn" onclick="closeModal()">Voltar</button><button class="btn btn-primary" onclick="finalizeSale()">Confirmar pagamento</button>`);
   renderPaymentSplit();
+}
+function toggleBackdate(){
+  const t = document.getElementById('f-backdate-toggle');
+  const wrap = document.getElementById('f-backdate-wrap');
+  if(wrap) wrap.style.display = (t && t.checked) ? 'block' : 'none';
 }
 function togglePayType(){
   const t = document.getElementById('f-paytype').value;
@@ -3006,6 +3031,23 @@ function finalizeSale(){
     if(toInstall>0) payments.push({method:paytype, amount:toInstall});
     installments = toInstall>0 ? buildInstallments(paytype, toInstall) : [];
   }
+
+  // Lançamento retroativo (ex.: vendas feitas em papel durante uma falha de
+  // sincronização) — só o Administrador vê esta opção, e tem de explicar o motivo.
+  let backdateInfo = null;
+  if(isAdmin()){
+    const bdToggle = document.getElementById('f-backdate-toggle');
+    if(bdToggle && bdToggle.checked){
+      const bdDate = document.getElementById('f-backdate-date').value;
+      const bdTime = document.getElementById('f-backdate-time').value || nowTime();
+      const bdReason = document.getElementById('f-backdate-reason').value.trim();
+      if(!bdDate){ toast('Indique a data real da venda retroativa.','bad'); return; }
+      if(bdDate > today()){ toast('A data retroativa não pode ser no futuro.','bad'); return; }
+      if(!bdReason){ toast('Indique o motivo do lançamento retroativo.','bad'); return; }
+      backdateInfo = {date:bdDate, time:bdTime, reason:bdReason};
+    }
+  }
+
   _finalizingSale = true;
 
   // stock deduction
@@ -3039,17 +3081,20 @@ function finalizeSale(){
   const orderId = checkoutDepositContext ? checkoutDepositContext.orderId : null;
 
   const sale = {
-    id:uid(), invoice:DB.settings.nextInvoice, docType, date:today(), time:nowTime(),
+    id:uid(), invoice:DB.settings.nextInvoice, docType,
+    date: backdateInfo? backdateInfo.date : today(), time: backdateInfo? backdateInfo.time : nowTime(),
     clientId: posClientId||null, items:cart.map(i=>({...i})), subtotal:cartTotal(), discount, total,
     payments, paymentMethod, installments, professionalId: professionalId||null, cashSessionId: openSession? openSession.id : null,
     issuedBy: session? session.name : '', notes:'', depositApplied:deposit, orderId,
+    backdated: !!backdateInfo, backdatedReason: backdateInfo? backdateInfo.reason : '',
+    backdatedBy: backdateInfo? (session?session.name:'—') : '', backdatedAt: backdateInfo? new Date().toISOString() : '',
   };
   DB.sales.push(sale);
   DB.settings.nextInvoice++;
   if(orderId){ const o = DB.customerOrders.find(x=>x.id===orderId); if(o) o.status='Entregue'; }
   cart = []; posClientId=''; checkoutDepositContext = null;
   save(); closeModal();
-  toast('Venda registada com sucesso.');
+  toast(backdateInfo? `Venda retroativa registada (data ${fmtDate(backdateInfo.date)}) — refletida no caixa e na contabilidade.` : 'Venda registada com sucesso.');
   printReceipt(sale);
   navigate('vendas');
   _finalizingSale = false;
@@ -3365,9 +3410,21 @@ function computeCaixaBreakdown(sessionOrId){
   const netByChannel = {};
   CASH_FORMS.forEach(f=>{
     const opening = f==='Numerário' ? sess.openingAmount : 0;
-    netByChannel[f] = opening + (byMethodSales[f]||0) + (byMethodDeposits[f]||0) - (byMethodExpenses[f]||0) - (byMethodWithdrawals[f]||0);
+    // Uma venda registada com o método histórico "Transferência" conta aqui, no
+    // canal "Transferência Bancária" (ver CASH_FORM_ALIASES acima).
+    const aliasMethod = Object.keys(CASH_FORM_ALIASES).find(k=>CASH_FORM_ALIASES[k]===f);
+    const salesForChannel = (byMethodSales[f]||0) + (aliasMethod ? (byMethodSales[aliasMethod]||0) : 0);
+    netByChannel[f] = opening + salesForChannel + (byMethodDeposits[f]||0) - (byMethodExpenses[f]||0) - (byMethodWithdrawals[f]||0);
   });
-  return { sessionSales, byMethodSales, byMethodExpenses, byMethodWithdrawals, byMethodDeposits, netByChannel, expectedCash: netByChannel['Numerário'] };
+  // Vendas lançadas retroativamente (ex.: falha de sincronização) nesta sessão —
+  // para destacar na evidência do fecho que uma parte do saldo vem de vendas
+  // antigas lançadas agora, e não só de vendas feitas durante esta sessão.
+  const backdatedSales = sessionSales.filter(s=>s.backdated);
+  const backdatedTotal = backdatedSales.reduce((a,s)=>a+salePayments(s).reduce((x,p)=>x+p.amount,0),0);
+  // Total do caixa no fecho = numerário + carteiras móveis (M-Pesa/E-Mola) + Cartão
+  // POS + Transferência — não só o numerário físico contado na gaveta.
+  const totalExpected = CASH_FORMS.reduce((a,f)=>a+netByChannel[f],0);
+  return { sessionSales, byMethodSales, byMethodExpenses, byMethodWithdrawals, byMethodDeposits, netByChannel, expectedCash: netByChannel['Numerário'], totalExpected, backdatedSales, backdatedTotal };
 }
 function renderCaixaBreakdownHTML(b, openingAmount){
   return `
@@ -3380,12 +3437,17 @@ function renderCaixaBreakdownHTML(b, openingAmount){
       <div style="display:flex;justify-content:space-between;padding:6px 0 0;border-top:1px solid var(--line);margin-top:4px;font-weight:700;"><span>= Numerário esperado na gaveta</span><span>${fmt(b.expectedCash)}</span></div>
     </div>
     <div style="margin-top:14px;font-size:12px;">
+      <div style="font-size:11px;font-weight:700;color:var(--ink-soft);margin-bottom:4px;">OUTRAS FORMAS (moeda eletrónica, POS, transferência) — discriminadas, não contam como numerário</div>
       ${CASH_FORMS.filter(f=>f!=='Numerário').map(f=>{
+        const aliasMethod = Object.keys(CASH_FORM_ALIASES).find(k=>CASH_FORM_ALIASES[k]===f);
+        const salesForChannel = (b.byMethodSales[f]||0) + (aliasMethod ? (b.byMethodSales[aliasMethod]||0) : 0);
         const net = b.netByChannel[f];
-        if(!b.byMethodSales[f] && !b.byMethodExpenses[f] && !b.byMethodWithdrawals[f] && !b.byMethodDeposits[f]) return '';
-        return `<div style="display:flex;justify-content:space-between;padding:3px 0;color:var(--ink-soft);"><span>${f} (vendas ${fmt(b.byMethodSales[f]||0)}${b.byMethodDeposits[f]?' + sinais '+fmt(b.byMethodDeposits[f]):''}${b.byMethodExpenses[f]?' − despesas '+fmt(b.byMethodExpenses[f]):''}${b.byMethodWithdrawals[f]?' − retiradas '+fmt(b.byMethodWithdrawals[f]):''})</span><strong>${fmt(net)}</strong></div>`;
+        if(!salesForChannel && !b.byMethodExpenses[f] && !b.byMethodWithdrawals[f] && !b.byMethodDeposits[f]) return '';
+        return `<div style="display:flex;justify-content:space-between;padding:3px 0;color:var(--ink-soft);"><span>${f} (vendas ${fmt(salesForChannel)}${b.byMethodDeposits[f]?' + sinais '+fmt(b.byMethodDeposits[f]):''}${b.byMethodExpenses[f]?' − despesas '+fmt(b.byMethodExpenses[f]):''}${b.byMethodWithdrawals[f]?' − retiradas '+fmt(b.byMethodWithdrawals[f]):''})</span><strong>${fmt(net)}</strong></div>`;
       }).join('')}
     </div>
+    <div style="display:flex;justify-content:space-between;padding:8px 0 0;margin-top:8px;border-top:2px solid var(--ink);font-weight:700;font-size:13.5px;"><span>= Total do caixa (numerário + M-Pesa + E-Mola + POS + transferência)</span><span>${fmt(b.totalExpected!=null?b.totalExpected:b.expectedCash)}</span></div>
+    ${b.backdatedTotal? `<p style="font-size:10.5px;color:var(--warn);margin:8px 0 0;">⚠️ Inclui ${fmt(b.backdatedTotal)} de ${b.backdatedSales.length} venda(s) retroativa(s) lançada(s) nesta sessão (datas anteriores) — ver detalhe em Relatórios → "Vendas retroativas".</p>` : ''}
   `;
 }
 RENDERERS.caixa = function(el){
@@ -3417,12 +3479,14 @@ RENDERERS.caixa = function(el){
 
   if(!openSession){
     const lastClosed = history[0];
-    const suggestedOpening = lastClosed ? lastClosed.closingAmount : 0;
+    // O fundo de abertura é só o numerário físico que fica na gaveta — não o total do
+    // caixa (que inclui M-Pesa/E-Mola/POS/transferência, que não ficam na gaveta).
+    const suggestedOpening = lastClosed ? (lastClosed.closingByChannel ? (lastClosed.closingByChannel['Numerário']||0) : lastClosed.closingAmount) : 0;
     el.innerHTML = `
       <div class="panel" style="max-width:420px;">
         <h2 style="margin-top:0;font-size:17px;">Abrir caixa</h2>
         <div class="field"><label>Valor de abertura (fundo de troco)</label><input type="number" id="f-opening" value="${suggestedOpening}"></div>
-        ${lastClosed? `<p style="font-size:11px;color:var(--ink-soft);margin-top:-6px;">Sugestão: saldo contado no último fecho (${fmtDate(lastClosed.closedAt.slice(0,10))}). Ajuste se o valor na gaveta for diferente.</p>` : ''}
+        ${lastClosed? `<p style="font-size:11px;color:var(--ink-soft);margin-top:-6px;">Sugestão: numerário contado no último fecho (${fmtDate(lastClosed.closedAt.slice(0,10))}). Ajuste se o valor na gaveta for diferente.</p>` : ''}
         <button class="btn btn-primary" style="width:100%;justify-content:center;" onclick="openCash()">Abrir caixa</button>
       </div>
       <div class="section-head" style="margin-top:26px;"><h2>Histórico de fechos</h2></div>
@@ -3436,7 +3500,8 @@ RENDERERS.caixa = function(el){
     <div class="grid-kpi">
       <div class="kpi-card"><div class="label">Aberto às</div><div class="value" style="font-size:19px;">${openSession.openedAt.slice(11,16)}</div><div class="sub">fundo: ${fmt(openSession.openingAmount)} · por ${openSession.openedBy||'—'}</div></div>
       <div class="kpi-card"><div class="label">Vendas na sessão</div><div class="value">${b.sessionSales.length}</div><div class="sub">${fmt(b.sessionSales.reduce((a,s)=>a+salePayments(s).reduce((x,p)=>x+p.amount,0),0))} cobrados hoje</div></div>
-      <div class="kpi-card"><div class="label">Numerário esperado</div><div class="value">${fmt(b.expectedCash)}</div><div class="sub">ver detalhe abaixo</div></div>
+      <div class="kpi-card"><div class="label">Numerário esperado</div><div class="value">${fmt(b.expectedCash)}</div><div class="sub">só a gaveta física</div></div>
+      <div class="kpi-card"><div class="label">Total do caixa esperado</div><div class="value">${fmt(b.totalExpected)}</div><div class="sub">numerário + M-Pesa + E-Mola + POS + transf.</div></div>
     </div>
     <div class="panel">
       <h3 style="margin-top:0;font-size:14px;">Evidência do saldo (porque aumentou/diminuiu)</h3>
@@ -3467,7 +3532,12 @@ RENDERERS.caixa = function(el){
     <div class="section-head"><div></div><div class="actions"><button class="btn" onclick="openWithdrawalModal()">${ic('box',13)} Registar retirada de caixa</button></div></div>
     <div class="panel">
       <h3 style="margin-top:0;font-size:14px;">Fechar caixa</h3>
-      <div class="field"><label>Valor contado em numerário</label><input type="number" id="f-closing" value="${b.expectedCash}"></div>
+      <p style="font-size:11.5px;color:var(--ink-soft);margin-top:-4px;">Confirme cada forma: o numerário contado na gaveta, e o saldo confirmado no extrato do M-Pesa/E-Mola, no banco (transferência) ou no terminal POS. O total a fechar é a soma de todas — não só o numerário.</p>
+      ${CASH_FORMS.map(f=>{
+        const key = f.replace(/\s/g,'');
+        return `<div class="field"><label>${f==='Numerário'?'Valor contado em numerário':'Saldo confirmado — '+f}</label><input type="number" id="f-closing-${key}" value="${b.netByChannel[f]}" oninput="updateClosingTotal()"></div>`;
+      }).join('')}
+      <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:700;padding:8px 0;border-top:1px solid var(--line);margin:2px 0 10px;"><span>Total a fechar</span><span id="closing-total-sum">${fmt(b.totalExpected)}</span></div>
       <button class="btn btn-danger" style="border:1px solid var(--bad);width:100%;justify-content:center;" onclick="closeCash('${openSession.id}')">Fechar caixa</button>
     </div>
     <div class="section-head" style="margin-top:10px;"><h2>Histórico de fechos</h2></div>
@@ -3512,9 +3582,17 @@ function openCashBreakdownModal(id){
   const sess = DB.cashSessions.find(c=>c.id===id);
   if(!sess) return;
   const b = sess.breakdown || computeCaixaBreakdown(sess);
+  const channelRows = sess.closingByChannel ? CASH_FORMS.map(f=>{
+    const expected = sess.expectedByChannel? (sess.expectedByChannel[f]||0) : (b.netByChannel?b.netByChannel[f]:0);
+    const counted = sess.closingByChannel[f]||0;
+    const diff = counted-expected;
+    if(!expected && !counted) return '';
+    return `<div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0;"><span>${f}</span><span>esperado ${fmt(expected)} · contado ${fmt(counted)} · <strong style="color:${Math.abs(diff)>0.5?'var(--bad)':'var(--good)'}">${diff>0?'+':''}${fmt(diff)}</strong></span></div>`;
+  }).join('') : '';
   openModal('Detalhe do fecho — '+fmtDate(sess.openedAt.slice(0,10)), renderCaixaBreakdownHTML(b, sess.openingAmount) + `
-    <div style="display:flex;justify-content:space-between;padding:10px 0 0;margin-top:10px;border-top:1px solid var(--line);font-weight:700;"><span>Contado no fecho</span><span>${fmt(sess.closingAmount)}</span></div>
+    <div style="display:flex;justify-content:space-between;padding:10px 0 0;margin-top:10px;border-top:1px solid var(--line);font-weight:700;"><span>Total contado no fecho</span><span>${fmt(sess.closingAmount)}</span></div>
     <div style="display:flex;justify-content:space-between;padding:4px 0;color:${sess.difference<0?'var(--bad)':(sess.difference>0?'var(--warn)':'var(--good)')};font-weight:700;"><span>Diferença</span><span>${sess.difference>0?'+':''}${fmt(sess.difference)}</span></div>
+    ${channelRows? `<div style="margin-top:10px;border-top:1px dashed var(--line);padding-top:8px;">${channelRows}</div>` : ''}
   `, `<button class="btn" onclick="closeModal()">Fechar</button>`);
 }
 function deleteCashSession(id){
@@ -3556,18 +3634,41 @@ async function openCash(){
   DB.cashSessions.push({id:uid(), status:'aberto', openedAt:new Date().toISOString(), openedBy:session?session.name:'—', openingAmount:opening, closedAt:null, closedBy:null, closingAmount:0, expectedTotal:0, difference:0, breakdown:null});
   save(); toast('Caixa aberto.'); navigate('caixa');
 }
+function updateClosingTotal(){
+  const el = document.getElementById('closing-total-sum');
+  if(!el) return;
+  let total = 0;
+  CASH_FORMS.forEach(f=>{
+    const key = f.replace(/\s/g,'');
+    const input = document.getElementById('f-closing-'+key);
+    if(input) total += Number(input.value)||0;
+  });
+  el.textContent = fmt(total);
+}
 function closeCash(id){
-  const counted = Number(document.getElementById('f-closing').value)||0;
   const s = DB.cashSessions.find(c=>c.id===id);
   const b = computeCaixaBreakdown(s);
-  const expected = b.expectedCash;
+  // Total a fechar = soma de TODAS as formas (numerário + M-Pesa + E-Mola + Cartão
+  // POS + Transferência) — não só o numerário físico contado na gaveta, conforme
+  // pedido: um pagamento em moeda eletrónica/POS também faz parte do saldo do caixa.
+  const closingByChannel = {};
+  let counted = 0;
+  CASH_FORMS.forEach(f=>{
+    const key = f.replace(/\s/g,'');
+    const input = document.getElementById('f-closing-'+key);
+    const val = input ? (Number(input.value)||0) : (b.netByChannel[f]||0);
+    closingByChannel[f] = val;
+    counted += val;
+  });
+  const expected = b.totalExpected;
   s.status='fechado'; s.closedAt=new Date().toISOString(); s.closedBy = session?session.name:'—';
   s.closingAmount = counted; s.expectedTotal = expected; s.difference = counted-expected;
+  s.closingByChannel = closingByChannel; s.expectedByChannel = {...b.netByChannel};
   s.breakdown = b;
   save();
   const diff = counted-expected;
   const diffTxt = diff===0? 'sem diferença' : (diff>0? `sobra de ${fmt(diff)}` : `falta de ${fmt(Math.abs(diff))}`);
-  toast(`Caixa fechado com saldo de ${fmt(counted)} (${diffTxt}). Este valor será sugerido na próxima abertura.`);
+  toast(`Caixa fechado com saldo total de ${fmt(counted)} (${diffTxt}). O numerário contado (${fmt(closingByChannel['Numerário']||0)}) será sugerido na próxima abertura.`);
   navigate('caixa');
 }
 
@@ -3648,7 +3749,7 @@ RENDERERS.relatorios = function(el){
       <table><thead><tr><th>Nº</th><th>Data</th><th>Cliente</th><th>Documento</th><th>Pagamento</th><th>Emitido por</th><th>Total</th><th></th></tr></thead>
       <tbody>
         ${[...sales].sort((a,b)=>(b.date+b.time).localeCompare(a.date+a.time)).map(s=>`<tr>
-          <td>${String(s.invoice).padStart(5,'0')}${s.editedBy?` <span class="tag tag-warn" title="Corrigida por ${s.editedBy} em ${s.editedAt?fmtDate(s.editedAt.slice(0,10)):''}">Corrigida</span>`:''}</td>
+          <td>${String(s.invoice).padStart(5,'0')}${s.backdated?` <span class="tag tag-warn" title="Lançada retroativamente por ${s.backdatedBy} — ${s.backdatedReason}">Retroativa</span>`:''}${s.editedBy?` <span class="tag tag-warn" title="Corrigida por ${s.editedBy} em ${s.editedAt?fmtDate(s.editedAt.slice(0,10)):''}">Corrigida</span>`:''}</td>
           <td>${fmtDate(s.date)} ${s.time}</td>
           <td>${s.clientId? clientName(s.clientId) : 'Cliente avulso'}</td>
           <td>${s.docType||'Fatura-Recibo'}</td>
@@ -3676,6 +3777,23 @@ RENDERERS.relatorios = function(el){
           <td>${d.deletedBy}</td>
           <td>${fmtDate(d.deletedAt.slice(0,10))} ${d.deletedAt.slice(11,16)}</td>
           <td>${d.reason}</td>
+        </tr>`).join('')}
+      </tbody></table>
+    </div>` : ''}
+    ${isAdmin() && DB.sales.some(s=>s.backdated) ? `
+    <div class="section-head" style="margin-top:24px;"><h2>Vendas retroativas</h2></div>
+    <p style="font-size:11px;color:var(--ink-soft);margin-top:-6px;">Vendas lançadas depois do facto (ex.: feitas em papel durante uma falha de sincronização) — todas, de qualquer período.</p>
+    <div class="table-wrap">
+      <table><thead><tr><th>Nº</th><th>Data real da venda</th><th>Cliente</th><th>Valor</th><th>Lançada por</th><th>Quando foi lançada</th><th>Motivo</th></tr></thead>
+      <tbody>
+        ${[...DB.sales].filter(s=>s.backdated).sort((a,b)=>(b.backdatedAt||'').localeCompare(a.backdatedAt||'')).map(s=>`<tr>
+          <td>${String(s.invoice).padStart(5,'0')}</td>
+          <td>${fmtDate(s.date)} ${s.time}</td>
+          <td>${s.clientId? clientName(s.clientId) : 'Cliente avulso'}</td>
+          <td><strong>${fmt(s.total)}</strong></td>
+          <td>${s.backdatedBy||'—'}</td>
+          <td>${s.backdatedAt? fmtDate(s.backdatedAt.slice(0,10))+' '+s.backdatedAt.slice(11,16) : '—'}</td>
+          <td>${s.backdatedReason||'—'}</td>
         </tr>`).join('')}
       </tbody></table>
     </div>` : ''}
@@ -4178,7 +4296,11 @@ function monthMovementByMethod(monthStr){
     else if(m.type==='sinal') byMethodDeposits[m.method] = (byMethodDeposits[m.method]||0) + m.amount;
   });
   const net = {};
-  CASH_FORMS.forEach(f=>{ net[f] = (byMethodSales[f]||0) + (byMethodDeposits[f]||0) - (byMethodExpenses[f]||0) - (byMethodWithdrawals[f]||0); });
+  CASH_FORMS.forEach(f=>{
+    const aliasMethod = Object.keys(CASH_FORM_ALIASES).find(k=>CASH_FORM_ALIASES[k]===f);
+    const salesForChannel = (byMethodSales[f]||0) + (aliasMethod ? (byMethodSales[aliasMethod]||0) : 0);
+    net[f] = salesForChannel + (byMethodDeposits[f]||0) - (byMethodExpenses[f]||0) - (byMethodWithdrawals[f]||0);
+  });
   return {byMethodSales, byMethodExpenses, byMethodWithdrawals, byMethodDeposits, net};
 }
 function renderReconciliacao(el){

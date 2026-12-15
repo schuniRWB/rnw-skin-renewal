@@ -780,9 +780,10 @@ function bootstrapDB(company, admin){
   const {services, products} = seedCatalog();
   return {
     clients: [], professionals: [], services, products, clientPackages: [],
-    appointments: [], sales: [], stockMovements: [], expenses: [], cashSessions: [], saleDeletions: [],
+    appointments: [], sales: [], stockMovements: [], expenses: [], cashSessions: [], saleDeletions: [], deletedRecordIds: [],
     suppliers: [], serviceCategories: [...SERVICE_CATS_DEFAULT], pettyCash: {fundEntries:[]},
     customerOrders: [], purchaseOrders: [], cashMovements: [],
+    fixedAssets: [], employees: [], attendance: [], salaryAdvances: [], salaryDeductions: [], fundRequests: [],
     users: [{id:uid(), name:admin.name, role:'Administrador', pin:admin.pin}],
     settings: {
       companyName: company.name || 'RENW Skin Renewal',
@@ -791,6 +792,9 @@ function bootstrapDB(company, admin){
       phone: company.phone || '',
       nuit: company.nuit || '',
       ivaRate: 16, irpcRate: 32, transportRatePerKg: 1400,
+      inssEmployeeRate: 3, inssEmployerRate: 4,
+      irpsTable: JSON.parse(JSON.stringify(DEFAULT_IRPS_TABLE.map(r=>({...r, ate: r.ate===Infinity?'Infinity':r.ate})))),
+      assetCategories: JSON.parse(JSON.stringify(DEFAULT_ASSET_CATEGORIES)),
     },
   };
 }
@@ -807,6 +811,7 @@ function migrate(db){
   db._lastModified = db._lastModified || 0;
   db.financialResetAt = db.financialResetAt || 0;
   db.saleDeletions = db.saleDeletions || [];
+  db.deletedRecordIds = db.deletedRecordIds || [];
   db.appointments = db.appointments || [];
   db.expenses = db.expenses || [];
   db.suppliers = db.suppliers || [];
@@ -815,6 +820,16 @@ function migrate(db){
   db.settings.ivaRate = db.settings.ivaRate!=null ? db.settings.ivaRate : 16;
   db.settings.irpcRate = db.settings.irpcRate!=null ? db.settings.irpcRate : 32;
   db.settings.transportRatePerKg = db.settings.transportRatePerKg!=null ? db.settings.transportRatePerKg : 1400;
+  db.settings.inssEmployeeRate = db.settings.inssEmployeeRate!=null ? db.settings.inssEmployeeRate : 3;
+  db.settings.inssEmployerRate = db.settings.inssEmployerRate!=null ? db.settings.inssEmployerRate : 4;
+  db.settings.irpsTable = (db.settings.irpsTable && db.settings.irpsTable.length) ? db.settings.irpsTable : DEFAULT_IRPS_TABLE.map(r=>({...r, ate: r.ate===Infinity?'Infinity':r.ate}));
+  db.settings.assetCategories = (db.settings.assetCategories && db.settings.assetCategories.length) ? db.settings.assetCategories : JSON.parse(JSON.stringify(DEFAULT_ASSET_CATEGORIES));
+  db.fixedAssets = db.fixedAssets || [];
+  db.employees = db.employees || [];
+  db.attendance = db.attendance || [];
+  db.salaryAdvances = db.salaryAdvances || [];
+  db.salaryDeductions = db.salaryDeductions || [];
+  db.fundRequests = db.fundRequests || [];
   db.users.forEach(u=>{ if(!u.id) u.id = uid(); });
   db.clients.forEach(c=>{ if(c.special==null) c.special = false; if(c.superClient==null) c.superClient = false; });
   db.stockMovements.forEach(m=>{ if(m.supplierId===undefined) m.supplierId = null; });
@@ -858,7 +873,7 @@ function migrate(db){
 // preço de um produto) não seja apagada só por o DOCUMENTO INTEIRO do outro
 // aparelho ter uma gravação mais recente — era isto que fazia um preço
 // recém-editado voltar a 0,00 MT quando outro aparelho sincronizava por perto.
-const MERGE_ID_ARRAY_FIELDS = ['appointments','sales','clients','products','services','professionals','expenses','customerOrders','purchaseOrders','clientPackages','stockMovements','cashMovements','reconciliations','suppliers','users','cashSessions','saleDeletions'];
+const MERGE_ID_ARRAY_FIELDS = ['appointments','sales','clients','products','services','professionals','expenses','customerOrders','purchaseOrders','clientPackages','stockMovements','cashMovements','reconciliations','suppliers','users','cashSessions','saleDeletions','fixedAssets','employees','attendance','salaryAdvances','salaryDeductions','fundRequests'];
 let _mtBaseline = {};
 // Grava o estado atual de cada registo (sem contar o próprio _mt) para poder
 // detetar, na próxima gravação, quais registos mudaram NESTE aparelho desde
@@ -871,7 +886,29 @@ let _mtBaseline = {};
 // alteração a um só campo (p.ex. o telefone da empresa) podia ser ignorada
 // sempre que o "documento base" (escolhido pelo _lastModified geral) fosse o
 // outro aparelho, mesmo sem qualquer alteração a esse campo em concreto lá.
-const SETTINGS_FIELDS_TO_TRACK = ['companyName','nextInvoice','address','phone','nuit','ivaRate','irpcRate','transportRatePerKg'];
+const SETTINGS_FIELDS_TO_TRACK = ['companyName','nextInvoice','address','phone','nuit','ivaRate','irpcRate','transportRatePerKg','inssEmployeeRate','inssEmployerRate','irpsTable','assetCategories'];
+// Tabela de IRPS por defeito (retenção mensal sobre trabalho dependente) e taxas
+// de INSS — valores de referência pesquisados (Guia Fiscal 2026), mas as
+// constantes exatas de "parcela a abater" por escalão são as que têm maior
+// margem de erro nestes dados públicos. Por isso ficam editáveis em
+// Configurações (ou no próprio separador Folha de Salários) em vez de fixas
+// no código — o próprio ecrã avisa sempre para confirmar com um contabilista.
+const DEFAULT_IRPS_TABLE = [
+  {ate: 20250,  taxa: 0,    abater: 0},
+  {ate: 22250,  taxa: 10,   abater: 2025},
+  {ate: 32750,  taxa: 15,   abater: 3137.5},
+  {ate: 60750,  taxa: 20,   abater: 4775},
+  {ate: 144750, taxa: 25,   abater: 7812.5},
+  {ate: Infinity, taxa: 32, abater: 17945},
+];
+const DEFAULT_ASSET_CATEGORIES = [
+  {name:'Equipamento de estética/básico', rate:12.5},
+  {name:'Mobiliário e equipamento de escritório', rate:10},
+  {name:'Equipamento informático', rate:25},
+  {name:'Viaturas ligeiras', rate:25},
+  {name:'Edifícios/benfeitorias', rate:2},
+  {name:'Outro', rate:10},
+];
 function captureMtBaseline(){
   _mtBaseline = {};
   MERGE_ID_ARRAY_FIELDS.forEach(key=>{
@@ -1096,6 +1133,25 @@ function mergeDB(localDB, remoteDB){
   if(Array.isArray(merged.sales) && Array.isArray(merged.saleDeletions) && merged.saleDeletions.length){
     const deletedIds = new Set(merged.saleDeletions.map(d=>d.saleId));
     merged.sales = merged.sales.filter(s=>!deletedIds.has(s.id));
+  }
+  // Marca de apagado GENÉRICA para qualquer outro catálogo/registo (serviços,
+  // produtos, clientes, profissionais, fornecedores, encomendas, compras,
+  // sessões de caixa, utilizadores, reconciliações, despesas, agendamentos):
+  // sem isto, eliminar um registo num aparelho não impede que um aparelho
+  // atrasado, que ainda tinha a cópia local antiga, o traga de volta na
+  // próxima fusão (exatamente o mesmo problema que as vendas já tinham).
+  // Cada eliminação feita por recordDeletion() fica registada aqui com o
+  // nome do campo (entity) e o id do registo; depois de fundir normalmente
+  // cada campo, volta a filtrar fora qualquer registo cujo id conste aqui.
+  if(Array.isArray(merged.deletedRecordIds) && merged.deletedRecordIds.length){
+    const byEntity = {};
+    merged.deletedRecordIds.forEach(d=>{
+      if(!byEntity[d.entity]) byEntity[d.entity] = new Set();
+      byEntity[d.entity].add(d.recordId);
+    });
+    Object.keys(byEntity).forEach(entity=>{
+      if(Array.isArray(merged[entity])) merged[entity] = merged[entity].filter(item=>!byEntity[entity].has(item.id));
+    });
   }
   merged._lastModified = Math.max(localDB._lastModified||0, remoteDB._lastModified||0);
   merged.financialResetAt = resetAt;
@@ -1686,6 +1742,7 @@ function saveAppointment(id){
   save(); closeModal(); navigate(currentPage);
 }
 function deleteAppointment(id){
+  recordDeletion('appointments', id);
   DB.appointments = DB.appointments.filter(a=>a.id!==id);
   save(); toast('Agendamento eliminado.','bad'); navigate(currentPage);
 }
@@ -1825,6 +1882,7 @@ function deleteClient(id){
     ? 'Este cliente tem marcações, vendas ou pacotes associados. O histórico existente não será apagado, mas deixará de estar ligado a um nome de cliente. Eliminar mesmo assim?'
     : 'Eliminar este cliente?';
   confirmAction(msg, ()=>{
+    recordDeletion('clients', id);
     DB.clients = DB.clients.filter(c=>c.id!==id);
     save(); toast('Cliente eliminado.','bad'); navigate('clientes');
   });
@@ -2068,6 +2126,7 @@ function saveService(id){
 }
 function deleteService(id){
   confirmAction('Eliminar este serviço do catálogo?', ()=>{
+    recordDeletion('services', id);
     DB.services = DB.services.filter(s=>s.id!==id); save(); toast('Serviço eliminado.','bad'); navigate('servicos');
   });
 }
@@ -2349,6 +2408,7 @@ function saveProduct(id){
 }
 function deleteProduct(id){
   confirmAction('Eliminar este produto do catálogo?', ()=>{
+    recordDeletion('products', id);
     DB.products = DB.products.filter(p=>p.id!==id); save(); toast('Produto eliminado.','bad'); navigate('produtos');
   });
 }
@@ -2532,6 +2592,7 @@ function deleteProf(id){
     ? 'Este profissional tem marcações ou vendas associadas. Recomenda-se marcar como "Inativo" em vez de eliminar. Eliminar mesmo assim?'
     : 'Eliminar este profissional?';
   confirmAction(msg, ()=>{
+    recordDeletion('professionals', id);
     DB.professionals = DB.professionals.filter(p=>p.id!==id);
     save(); toast('Profissional eliminado.','bad'); navigate('profissionais');
   });
@@ -3170,6 +3231,7 @@ function saveOrder(id){
 }
 function deleteOrder(id){
   confirmAction('Eliminar esta encomenda?', ()=>{
+    recordDeletion('customerOrders', id);
     DB.customerOrders = DB.customerOrders.filter(o=>o.id!==id);
     save(); toast('Encomenda eliminada.','bad'); navigate('encomendas');
   });
@@ -3260,6 +3322,7 @@ function savePurchase(id){
 }
 function deletePurchase(id){
   confirmAction('Eliminar esta compra planeada?', ()=>{
+    recordDeletion('purchaseOrders', id);
     DB.purchaseOrders = DB.purchaseOrders.filter(o=>o.id!==id);
     save(); toast('Compra eliminada.','bad'); navigate('compras');
   });
@@ -3456,6 +3519,7 @@ function openCashBreakdownModal(id){
 }
 function deleteCashSession(id){
   confirmAction('Eliminar este registo histórico de caixa? As vendas associadas não são apagadas, apenas o registo de abertura/fecho.', ()=>{
+    recordDeletion('cashSessions', id);
     DB.cashSessions = DB.cashSessions.filter(c=>c.id!==id);
     save(); toast('Registo de caixa eliminado.','bad'); navigate('caixa');
   });
@@ -3617,6 +3681,14 @@ RENDERERS.relatorios = function(el){
     </div>` : ''}
   `;
 };
+// Marca genérica de eliminação — ver o bloco correspondente em mergeDB() para
+// o porquê: sem isto, eliminar um registo (serviço, produto, cliente, etc.)
+// num aparelho não impede que ele "ressuscite" vindo de outro aparelho
+// atrasado na próxima sincronização. Chamada por cada função deleteX()
+// mesmo antes de filtrar o registo para fora do array local.
+function recordDeletion(entity, recordId){
+  DB.deletedRecordIds.push({id:uid(), entity, recordId, deletedAt:new Date().toISOString(), deletedBy: session?session.name:'—'});
+}
 function reprintSale(id){
   const sale = DB.sales.find(s=>s.id===id);
   if(sale) printReceipt(sale);
@@ -4043,6 +4115,7 @@ function deleteUser(id){
   }
   if(session && session.id===id){ toast('Não pode eliminar o utilizador com sessão ativa.','bad'); return; }
   confirmAction('Eliminar o utilizador "'+u.name+'"?', ()=>{
+    recordDeletion('users', id);
     DB.users = DB.users.filter(x=>x.id!==id); save(); toast('Utilizador eliminado.','bad'); navigate('usuarios');
   });
 }
@@ -4066,8 +4139,12 @@ RENDERERS.contabilidade = function(el){
         <button class="pill-tab ${contabTab==='despesas'?'active':''}" onclick="contabTab='despesas';navigate('contabilidade')">Despesas / Compras</button>
         <button class="pill-tab ${contabTab==='parcelamentos'?'active':''}" onclick="contabTab='parcelamentos';navigate('contabilidade')">Parcelamentos</button>
         <button class="pill-tab ${contabTab==='pettycash'?'active':''}" onclick="contabTab='pettycash';navigate('contabilidade')">Petty Cash</button>
+        <button class="pill-tab ${contabTab==='ativos'?'active':''}" onclick="contabTab='ativos';navigate('contabilidade')">Mapa de Ativos</button>
+        <button class="pill-tab ${contabTab==='relatoriosdiv'?'active':''}" onclick="contabTab='relatoriosdiv';navigate('contabilidade')">Relatórios Diversos</button>
+        <button class="pill-tab ${contabTab==='folha'?'active':''}" onclick="contabTab='folha';navigate('contabilidade')">Folha de Salários</button>
+        <button class="pill-tab ${contabTab==='requisicoes'?'active':''}" onclick="contabTab='requisicoes';navigate('contabilidade')">Requisições</button>
       </div>
-      ${contabTab!=='parcelamentos' && contabTab!=='pettycash'? `<input type="month" value="${contabMonth}" style="padding:8px 10px;border:1px solid var(--line);border-radius:7px;" onchange="contabMonth=this.value;navigate('contabilidade')">`:''}
+      ${!['parcelamentos','pettycash','ativos','relatoriosdiv','folha','requisicoes'].includes(contabTab)? `<input type="month" value="${contabMonth}" style="padding:8px 10px;border:1px solid var(--line);border-radius:7px;" onchange="contabMonth=this.value;navigate('contabilidade')">`:''}
     </div>
     <div id="contab-body"></div>
     <p style="font-size:11px;color:var(--ink-soft);margin-top:18px;">Estes mapas são um apoio de gestão simplificado, gerado automaticamente a partir das vendas, despesas e estoque registados no sistema. Não substituem a contabilidade organizada exigida por lei nem a validação de um contabilista certificado.</p>
@@ -4079,6 +4156,10 @@ RENDERERS.contabilidade = function(el){
   else if(contabTab==='reconciliacao') renderReconciliacao(body);
   else if(contabTab==='parcelamentos') renderParcelamentos(body);
   else if(contabTab==='pettycash') renderPettyCash(body);
+  else if(contabTab==='ativos') renderAtivos(body);
+  else if(contabTab==='relatoriosdiv') renderRelatoriosDiversos(body);
+  else if(contabTab==='folha') renderFolhaSalarios(body);
+  else if(contabTab==='requisicoes') renderRequisicoes(body);
   else renderDespesas(body, monthExpenses);
 };
 function monthMovementByMethod(monthStr){
@@ -4171,6 +4252,7 @@ function saveReconciliation(method){
 }
 function deleteReconciliation(id){
   confirmAction('Eliminar este registo de reconciliação?', ()=>{
+    recordDeletion('reconciliations', id);
     DB.reconciliations = DB.reconciliations.filter(r=>r.id!==id); save(); toast('Reconciliação eliminada.','bad'); navigate('contabilidade');
   });
 }
@@ -4430,6 +4512,560 @@ function renderIrpc(el, monthSales, monthExpenses){
   `;
 }
 
+/* =========================================================================
+   MAPA DE ATIVOS IMOBILIZADOS — cadastro + depreciação linear automática
+   ========================================================================= */
+function assetDepreciation(asset){
+  const cats = DB.settings.assetCategories||DEFAULT_ASSET_CATEGORIES;
+  const cat = cats.find(c=>c.name===asset.category) || {rate:10};
+  const rate = Number(cat.rate)||0;
+  const cost = Number(asset.cost)||0;
+  const monthly = (cost * rate/100) / 12;
+  const start = new Date(asset.purchaseDate+'T00:00:00');
+  const end = asset.baixaDate ? new Date(asset.baixaDate+'T00:00:00') : new Date();
+  let months = (end.getFullYear()-start.getFullYear())*12 + (end.getMonth()-start.getMonth());
+  if(end.getDate() < start.getDate()) months -= 1; // o "aniversário" do mês ainda não chegou
+  months = Math.max(0, months);
+  const acumulada = Math.min(cost, monthly*months);
+  return { rate, monthly, months, acumulada, valorLiquido: Math.max(0, cost-acumulada) };
+}
+function renderAtivos(el){
+  const assets = [...DB.fixedAssets].sort((a,b)=>a.purchaseDate.localeCompare(b.purchaseDate));
+  let totalCusto=0, totalAcumulada=0, totalLiquido=0;
+  const rows = assets.map(a=>{
+    const d = assetDepreciation(a);
+    totalCusto += Number(a.cost)||0; totalAcumulada += d.acumulada; totalLiquido += d.valorLiquido;
+    return {a, d};
+  });
+  el.innerHTML = `
+    <div class="grid-kpi">
+      <div class="kpi-card"><div class="label">Custo total dos ativos</div><div class="value">${fmt(totalCusto)}</div></div>
+      <div class="kpi-card"><div class="label">Depreciação acumulada</div><div class="value" style="color:var(--bad)">${fmt(totalAcumulada)}</div></div>
+      <div class="kpi-card"><div class="label">Valor líquido contabilístico</div><div class="value">${fmt(totalLiquido)}</div></div>
+    </div>
+    <div class="section-head"><h3 style="margin:0;font-size:14px;">Ativos registados</h3><div class="actions"><button class="btn" onclick="openAssetCategoriesModal()">${ic('tag',13)} Taxas por categoria</button><button class="btn btn-bronze" onclick="openAssetModal()">${ic('plus',14)} Novo ativo</button></div></div>
+    <div class="table-wrap">
+      <table><thead><tr><th>Ativo</th><th>Categoria</th><th>Data de compra</th><th>Custo</th><th>Taxa</th><th>Depreciação acumulada</th><th>Valor líquido</th><th>Estado</th><th></th></tr></thead>
+      <tbody>
+        ${rows.map(({a,d})=>`<tr>
+          <td>${a.name}</td>
+          <td>${a.category}</td>
+          <td>${fmtDate(a.purchaseDate)}</td>
+          <td>${fmt(a.cost)}</td>
+          <td>${d.rate}%/ano</td>
+          <td>${fmt(d.acumulada)}</td>
+          <td><strong>${fmt(d.valorLiquido)}</strong></td>
+          <td>${a.status==='Abatido'? `<span class="tag tag-bad" title="${a.baixaMotivo||''}">Abatido em ${fmtDate(a.baixaDate)}</span>` : '<span class="tag tag-good">Ativo</span>'}</td>
+          <td style="white-space:nowrap;">
+            <button class="btn btn-sm" onclick="openAssetModal('${a.id}')">Editar</button>
+            ${a.status!=='Abatido'?`<button class="btn btn-sm" onclick="openBaixaAssetModal('${a.id}')">Dar baixa</button>`:''}
+            <button class="btn btn-sm btn-danger" onclick="deleteAsset('${a.id}')">${ic('trash',13)}</button>
+          </td>
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="9">Sem ativos registados.</td></tr>`}
+      </tbody></table>
+    </div>
+    <p style="font-size:11px;color:var(--ink-soft);margin-top:12px;">A depreciação é calculada automaticamente pelo método linear (quota constante), por mês decorrido desde a data de compra, usando a taxa anual associada à categoria do ativo. As taxas de referência seguem a tabela fiscal moçambicana (Regulamento do Código do IRPC) mas podem ser ajustadas em "Taxas por categoria" — confirme sempre com o seu contabilista antes de usar estes valores numa declaração fiscal.</p>
+  `;
+}
+function openAssetModal(id){
+  const a = id ? DB.fixedAssets.find(x=>x.id===id) : null;
+  const cats = DB.settings.assetCategories||DEFAULT_ASSET_CATEGORIES;
+  openModal(a?'Editar ativo':'Novo ativo imobilizado', `
+    <div class="field"><label>Nome do ativo</label><input id="f-asset-name" value="${a?a.name:''}" placeholder="Ex: Máquina de depilação a laser"></div>
+    <div class="field-row cols-2">
+      <div class="field"><label>Categoria</label><select id="f-asset-cat">${cats.map(c=>`<option ${a&&a.category===c.name?'selected':''}>${c.name}</option>`).join('')}</select></div>
+      <div class="field"><label>Custo de aquisição (MT)</label><input type="number" id="f-asset-cost" value="${a?a.cost:0}"></div>
+    </div>
+    <div class="field"><label>Data de compra</label><input type="date" id="f-asset-date" value="${a?a.purchaseDate:today()}"></div>
+    <div class="field"><label>Notas (opcional)</label><input id="f-asset-notes" value="${a?a.notes||'':''}"></div>
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="saveAsset('${a?a.id:''}')">Guardar</button>`);
+}
+function saveAsset(id){
+  const name = document.getElementById('f-asset-name').value.trim();
+  const cost = Number(document.getElementById('f-asset-cost').value)||0;
+  const purchaseDate = document.getElementById('f-asset-date').value || today();
+  if(!name){ toast('Indique o nome do ativo.','bad'); return; }
+  if(cost<=0){ toast('Indique o custo de aquisição.','bad'); return; }
+  const category = document.getElementById('f-asset-cat').value;
+  const notes = document.getElementById('f-asset-notes').value.trim();
+  if(id){
+    const a = DB.fixedAssets.find(x=>x.id===id);
+    Object.assign(a, {name, category, cost, purchaseDate, notes});
+  } else {
+    DB.fixedAssets.push({id:uid(), name, category, cost, purchaseDate, notes, status:'Ativo', baixaDate:null, baixaMotivo:''});
+  }
+  save(); closeModal(); toast('Ativo guardado.'); navigate('contabilidade');
+}
+function openBaixaAssetModal(id){
+  openModal('Dar baixa ao ativo', `
+    <div class="field"><label>Data de baixa</label><input type="date" id="f-baixa-date" value="${today()}"></div>
+    <div class="field"><label>Motivo</label><input id="f-baixa-motivo" placeholder="Ex: avariado / vendido / fim de vida útil"></div>
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="confirmBaixaAsset('${id}')">Confirmar baixa</button>`);
+}
+function confirmBaixaAsset(id){
+  const a = DB.fixedAssets.find(x=>x.id===id);
+  if(!a) return;
+  a.status='Abatido'; a.baixaDate=document.getElementById('f-baixa-date').value||today(); a.baixaMotivo=document.getElementById('f-baixa-motivo').value.trim();
+  save(); closeModal(); toast('Ativo dado como abatido.'); navigate('contabilidade');
+}
+function deleteAsset(id){
+  confirmAction('Eliminar este registo de ativo?', ()=>{
+    recordDeletion('fixedAssets', id);
+    DB.fixedAssets = DB.fixedAssets.filter(a=>a.id!==id);
+    save(); toast('Ativo eliminado.','bad'); navigate('contabilidade');
+  });
+}
+function openAssetCategoriesModal(){
+  const cats = DB.settings.assetCategories||DEFAULT_ASSET_CATEGORIES;
+  openModal('Taxas de depreciação por categoria', `
+    <div id="asset-cat-list">
+      ${cats.map(c=>`<div class="field-row cols-2" style="align-items:flex-end;">
+        <div class="field"><label>Categoria</label><input class="ac-name" value="${c.name}"></div>
+        <div class="field"><label>Taxa anual (%)</label><input type="number" class="ac-rate" value="${c.rate}" style="width:100px;"></div>
+      </div>`).join('')}
+    </div>
+    <p style="font-size:11.5px;color:var(--ink-soft);">Taxas de referência (método linear) segundo o Regulamento do Código do IRPC — confirme com o seu contabilista antes de usar num apuramento fiscal oficial.</p>
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="saveAssetCategories()">Guardar</button>`);
+}
+function saveAssetCategories(){
+  const names = [...document.querySelectorAll('#asset-cat-list .ac-name')].map(i=>i.value.trim());
+  const rates = [...document.querySelectorAll('#asset-cat-list .ac-rate')].map(i=>Number(i.value)||0);
+  DB.settings.assetCategories = names.map((name,i)=>({name, rate:rates[i]})).filter(c=>c.name);
+  save(); closeModal(); toast('Taxas atualizadas.'); navigate('contabilidade');
+}
+
+/* =========================================================================
+   RELATÓRIOS DIVERSOS — fluxo de caixa, vendas por item/profissional,
+   exportação livre para Excel, tudo por um período de datas à escolha.
+   ========================================================================= */
+let relDivFrom = '';
+let relDivTo = '';
+function ensureRelDivDates(){
+  if(!relDivTo) relDivTo = today();
+  if(!relDivFrom){ const d=new Date(); d.setDate(d.getDate()-29); relDivFrom = d.toISOString().slice(0,10); }
+}
+function renderRelatoriosDiversos(el){
+  ensureRelDivDates();
+  const sales = DB.sales.filter(s=>s.date>=relDivFrom && s.date<=relDivTo);
+  const expenses = DB.expenses.filter(e=>e.date>=relDivFrom && e.date<=relDivTo);
+
+  const entradasTotal = sales.reduce((a,s)=>a+salePayments(s).reduce((x,p)=>x+p.amount,0),0);
+  const saidasTotal = expenses.reduce((a,e)=>a+(Number(e.amount)||0),0);
+  const byDay = {};
+  sales.forEach(s=> salePayments(s).forEach(p=>{ byDay[s.date]=byDay[s.date]||{in:0,out:0}; byDay[s.date].in += p.amount; }));
+  expenses.forEach(e=>{ byDay[e.date]=byDay[e.date]||{in:0,out:0}; byDay[e.date].out += Number(e.amount)||0; });
+  const days = Object.keys(byDay).sort();
+
+  const byItem = {};
+  sales.forEach(s=> s.items.forEach(it=>{
+    const key = it.type+'|'+it.name;
+    byItem[key] = byItem[key] || {name:it.name, type:it.type, qty:0, total:0};
+    byItem[key].qty += it.qty; byItem[key].total += (it.price*it.qty);
+  }));
+  const itemRows = Object.values(byItem).sort((a,b)=>b.total-a.total);
+
+  const byProf = {};
+  sales.forEach(s=>{
+    const name = s.professionalId ? ((DB.professionals.find(p=>p.id===s.professionalId)||{}).name || '—') : 'Sem profissional';
+    byProf[name] = byProf[name] || {qty:0, total:0};
+    byProf[name].qty += 1; byProf[name].total += s.total;
+  });
+  const profRows = Object.entries(byProf).map(([name,v])=>({name,...v})).sort((a,b)=>b.total-a.total);
+
+  el.innerHTML = `
+    <div class="section-head">
+      <div class="field-row cols-2" style="margin-bottom:0;">
+        <div class="field" style="margin-bottom:0;"><label>De</label><input type="date" value="${relDivFrom}" onchange="relDivFrom=this.value;navigate('contabilidade')"></div>
+        <div class="field" style="margin-bottom:0;"><label>Até</label><input type="date" value="${relDivTo}" onchange="relDivTo=this.value;navigate('contabilidade')"></div>
+      </div>
+      <div class="actions"><button class="btn btn-bronze" onclick="exportRelatorioPeriodoExcel()">${ic('box',13)} Exportar Excel (período)</button></div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0;font-size:14px;">Resumo de fluxo de caixa</h3>
+      <div class="grid-kpi">
+        <div class="kpi-card"><div class="label">Entradas no período</div><div class="value" style="color:var(--good)">${fmt(entradasTotal)}</div></div>
+        <div class="kpi-card"><div class="label">Saídas no período</div><div class="value" style="color:var(--bad)">${fmt(saidasTotal)}</div></div>
+        <div class="kpi-card"><div class="label">Saldo do período</div><div class="value" style="color:${entradasTotal-saidasTotal<0?'var(--bad)':'var(--ink)'}">${fmt(entradasTotal-saidasTotal)}</div></div>
+      </div>
+      <div class="table-wrap" style="margin-top:14px;">
+        <table><thead><tr><th>Data</th><th>Entradas</th><th>Saídas</th><th>Saldo do dia</th></tr></thead>
+        <tbody>
+          ${days.map(d=>`<tr><td>${fmtDate(d)}</td><td>${fmt(byDay[d].in)}</td><td>${fmt(byDay[d].out)}</td><td><strong>${fmt(byDay[d].in-byDay[d].out)}</strong></td></tr>`).join('') || `<tr class="empty-row"><td colspan="4">Sem movimentos no período.</td></tr>`}
+        </tbody></table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0;font-size:14px;">Vendas por produto/serviço</h3>
+      <div class="table-wrap">
+        <table><thead><tr><th>Item</th><th>Tipo</th><th>Quantidade</th><th>Total vendido</th></tr></thead>
+        <tbody>
+          ${itemRows.map(r=>`<tr><td>${r.name}</td><td>${r.type==='product'?'Produto':'Serviço'}</td><td>${r.qty}</td><td><strong>${fmt(r.total)}</strong></td></tr>`).join('') || `<tr class="empty-row"><td colspan="4">Sem vendas no período.</td></tr>`}
+        </tbody></table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0;font-size:14px;">Vendas por profissional</h3>
+      <div class="table-wrap">
+        <table><thead><tr><th>Profissional</th><th>Nº de vendas</th><th>Total</th></tr></thead>
+        <tbody>
+          ${profRows.map(r=>`<tr><td>${r.name}</td><td>${r.qty}</td><td><strong>${fmt(r.total)}</strong></td></tr>`).join('') || `<tr class="empty-row"><td colspan="3">Sem vendas no período.</td></tr>`}
+        </tbody></table>
+      </div>
+    </div>
+  `;
+}
+function exportRelatorioPeriodoExcel(){
+  if(typeof XLSX === 'undefined'){
+    toast('Não foi possível carregar a ferramenta de Excel — verifique a ligação à internet e tente novamente.','bad');
+    return;
+  }
+  ensureRelDivDates();
+  const sales = DB.sales.filter(s=>s.date>=relDivFrom && s.date<=relDivTo);
+  const expenses = DB.expenses.filter(e=>e.date>=relDivFrom && e.date<=relDivTo);
+  const wb = XLSX.utils.book_new();
+  const addSheet = (name, rows) => {
+    const ws = XLSX.utils.json_to_sheet(rows.length? rows : [{}]);
+    XLSX.utils.book_append_sheet(wb, ws, name.slice(0,31));
+  };
+  const entradasTotal = sales.reduce((a,s)=>a+salePayments(s).reduce((x,p)=>x+p.amount,0),0);
+  const saidasTotal = expenses.reduce((a,e)=>a+(Number(e.amount)||0),0);
+  addSheet('Resumo', [{ Período: relDivFrom+' a '+relDivTo, Entradas: entradasTotal, Saídas: saidasTotal, Saldo: entradasTotal-saidasTotal }]);
+  addSheet('Vendas', sales.map(s=>({
+    Fatura: s.invoice, Data: s.date, Cliente: s.clientId? clientName(s.clientId) : 'Cliente avulso',
+    Itens: (s.items||[]).map(i=>`${i.qty}x ${i.name}`).join('; '), Total: s.total,
+    'Método(s) de pagamento': (s.payments||[]).map(p=>`${p.method}: ${p.amount}`).join('; ') || s.paymentMethod,
+  })));
+  addSheet('Despesas', expenses.map(e=>({ Data: e.date, Descrição: e.description, Categoria: e.category, Valor: e.amount, 'Pago com': e.paymentSource })));
+  const byItemX = {};
+  sales.forEach(s=> s.items.forEach(it=>{ const k=it.type+'|'+it.name; byItemX[k]=byItemX[k]||{Item:it.name, Tipo: it.type==='product'?'Produto':'Serviço', Quantidade:0, Total:0}; byItemX[k].Quantidade+=it.qty; byItemX[k].Total+=it.price*it.qty; }));
+  addSheet('Vendas por item', Object.values(byItemX).sort((a,b)=>b.Total-a.Total));
+  const byProfX = {};
+  sales.forEach(s=>{ const name = s.professionalId? ((DB.professionals.find(p=>p.id===s.professionalId)||{}).name||'—') : 'Sem profissional'; byProfX[name]=byProfX[name]||{Profissional:name,'Nº de vendas':0,Total:0}; byProfX[name]['Nº de vendas']+=1; byProfX[name].Total+=s.total; });
+  addSheet('Vendas por profissional', Object.values(byProfX).sort((a,b)=>b.Total-a.Total));
+  XLSX.writeFile(wb, 'rnw-relatorio-'+relDivFrom+'-a-'+relDivTo+'.xlsx');
+}
+
+/* =========================================================================
+   FOLHA DE SALÁRIOS — funcionários, assiduidade, adiantamentos/descontos,
+   INSS e IRPS calculados automaticamente. Estimativa de apoio à gestão —
+   confirme sempre com um contabilista/consultor de RH antes de pagar.
+   ========================================================================= */
+let folhaMonth = today().slice(0,7);
+function irpsTableResolved(){
+  const table = (DB.settings.irpsTable && DB.settings.irpsTable.length) ? DB.settings.irpsTable : DEFAULT_IRPS_TABLE;
+  return table.map(r=>({...r, ate: (r.ate==='Infinity'||r.ate===Infinity) ? Infinity : Number(r.ate)}));
+}
+function computeIRPS(taxableMonthly){
+  const table = irpsTableResolved();
+  const bracket = table.find(r=>taxableMonthly<=r.ate) || table[table.length-1];
+  const tax = taxableMonthly*(Number(bracket.taxa)||0)/100 - (Number(bracket.abater)||0);
+  return Math.max(0, Math.round(tax*100)/100);
+}
+function attendanceFor(employeeId, month){
+  return DB.attendance.find(a=>a.employeeId===employeeId && a.month===month);
+}
+function computePayslip(emp, month){
+  const att = attendanceFor(emp.id, month);
+  const diasUteis = att && Number(att.diasUteis)>0 ? Number(att.diasUteis) : 22;
+  const diasFalta = att ? Math.min(Number(att.diasFalta)||0, diasUteis) : 0;
+  const proporcao = (diasUteis-diasFalta)/diasUteis;
+  const salarioBase = Number(emp.baseSalary)||0;
+  const salarioProporcional = Math.round(salarioBase*proporcao*100)/100;
+  const inssEmpRate = Number(DB.settings.inssEmployeeRate)||3;
+  const inssPatRate = Number(DB.settings.inssEmployerRate)||4;
+  const inssFuncionario = Math.round(salarioProporcional*inssEmpRate/100*100)/100;
+  const inssEntidade = Math.round(salarioProporcional*inssPatRate/100*100)/100;
+  const baseIRPS = Math.max(0, salarioProporcional - inssFuncionario);
+  const irps = computeIRPS(baseIRPS);
+  const adiantamentos = DB.salaryAdvances.filter(a=>a.employeeId===emp.id && a.month===month).reduce((s,a)=>s+(Number(a.amount)||0),0);
+  const descontos = DB.salaryDeductions.filter(d=>d.employeeId===emp.id && d.month===month).reduce((s,d)=>s+(Number(d.amount)||0),0);
+  const liquido = Math.round((salarioProporcional - inssFuncionario - irps - adiantamentos - descontos)*100)/100;
+  return { diasUteis, diasFalta, proporcao, salarioBase, salarioProporcional, inssEmpRate, inssPatRate, inssFuncionario, inssEntidade, baseIRPS, irps, adiantamentos, descontos, liquido };
+}
+function renderFolhaSalarios(el){
+  const employees = [...DB.employees].sort((a,b)=>a.name.localeCompare(b.name));
+  let totalLiquido=0, totalINSS=0, totalIRPS=0;
+  const rows = employees.map(emp=>{
+    const p = computePayslip(emp, folhaMonth);
+    totalLiquido += p.liquido; totalINSS += p.inssFuncionario+p.inssEntidade; totalIRPS += p.irps;
+    return {emp, p};
+  });
+  el.innerHTML = `
+    <div class="section-head">
+      <input type="month" value="${folhaMonth}" style="padding:8px 10px;border:1px solid var(--line);border-radius:7px;" onchange="folhaMonth=this.value;navigate('contabilidade')">
+      <div class="actions">
+        <button class="btn" onclick="openIrpsTableModal()">${ic('tag',13)} Taxas INSS/IRPS</button>
+        <button class="btn" onclick="printFolhaSalarios()">${ic('box',13)} Imprimir</button>
+        <button class="btn btn-bronze" onclick="openEmployeeModal()">${ic('plus',14)} Novo funcionário</button>
+      </div>
+    </div>
+    <div class="grid-kpi">
+      <div class="kpi-card"><div class="label">Total líquido a pagar (${monthLabel(folhaMonth)})</div><div class="value">${fmt(totalLiquido)}</div></div>
+      <div class="kpi-card"><div class="label">Total INSS (funcionário + entidade)</div><div class="value" style="color:var(--bad)">${fmt(totalINSS)}</div></div>
+      <div class="kpi-card"><div class="label">Total IRPS a reter</div><div class="value" style="color:var(--bad)">${fmt(totalIRPS)}</div></div>
+    </div>
+    <div class="table-wrap">
+      <table><thead><tr><th>Funcionário</th><th>Salário base</th><th>Faltas</th><th>Salário proporcional</th><th>INSS (3%)</th><th>IRPS</th><th>Adiant.</th><th>Descontos</th><th>Líquido</th><th></th></tr></thead>
+      <tbody>
+        ${rows.map(({emp,p})=>`<tr>
+          <td>${emp.name}${emp.status==='Inativo'?' <span class="tag tag-bad">Inativo</span>':''}</td>
+          <td>${fmt(p.salarioBase)}</td>
+          <td>${p.diasFalta}/${p.diasUteis}</td>
+          <td>${fmt(p.salarioProporcional)}</td>
+          <td>${fmt(p.inssFuncionario)}</td>
+          <td>${fmt(p.irps)}</td>
+          <td>${fmt(p.adiantamentos)}</td>
+          <td>${fmt(p.descontos)}</td>
+          <td><strong>${fmt(p.liquido)}</strong></td>
+          <td style="white-space:nowrap;">
+            <button class="btn btn-sm" onclick="openAttendanceModal('${emp.id}')">Assiduidade</button>
+            <button class="btn btn-sm" onclick="openAdvanceModal('${emp.id}')">Adiantamento</button>
+            <button class="btn btn-sm" onclick="openDeductionModal('${emp.id}')">Desconto</button>
+            <button class="btn btn-sm" onclick="openEmployeeModal('${emp.id}')">Editar</button>
+            <button class="btn btn-sm btn-danger" onclick="deleteEmployee('${emp.id}')">${ic('trash',13)}</button>
+          </td>
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="10">Sem funcionários registados.</td></tr>`}
+      </tbody></table>
+    </div>
+    <p style="font-size:11px;color:var(--ink-soft);margin-top:12px;">Cálculo automático de referência: INSS (${DB.settings.inssEmployeeRate||3}% funcionário + ${DB.settings.inssEmployerRate||4}% entidade) e IRPS pela tabela progressiva mensal configurada em "Taxas INSS/IRPS". O salário proporcional usa a assiduidade do mês (dias úteis − faltas). Esta é uma estimativa de apoio — confirme sempre os valores finais com um contabilista ou consultor de RH antes de processar o pagamento.</p>
+  `;
+}
+function openEmployeeModal(id){
+  const e = id ? DB.employees.find(x=>x.id===id) : null;
+  openModal(e?'Editar funcionário':'Novo funcionário', `
+    <div class="field"><label>Nome</label><input id="f-emp-name" value="${e?e.name:''}"></div>
+    <div class="field-row cols-2">
+      <div class="field"><label>Cargo</label><input id="f-emp-cargo" value="${e?e.cargo||'':''}"></div>
+      <div class="field"><label>Salário base mensal (MT)</label><input type="number" id="f-emp-salary" value="${e?e.baseSalary:0}"></div>
+    </div>
+    <div class="field-row cols-2">
+      <div class="field"><label>NUIT (opcional)</label><input id="f-emp-nuit" value="${e?e.nuit||'':''}"></div>
+      <div class="field"><label>Data de admissão</label><input type="date" id="f-emp-start" value="${e?e.startDate||today():today()}"></div>
+    </div>
+    ${e?`<div class="field"><label>Estado</label><select id="f-emp-status"><option ${e.status!=='Inativo'?'selected':''}>Ativo</option><option ${e.status==='Inativo'?'selected':''}>Inativo</option></select></div>`:''}
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="saveEmployee('${e?e.id:''}')">Guardar</button>`);
+}
+function saveEmployee(id){
+  const name = document.getElementById('f-emp-name').value.trim();
+  const baseSalary = Number(document.getElementById('f-emp-salary').value)||0;
+  if(!name){ toast('Indique o nome do funcionário.','bad'); return; }
+  const cargo = document.getElementById('f-emp-cargo').value.trim();
+  const nuit = document.getElementById('f-emp-nuit').value.trim();
+  const startDate = document.getElementById('f-emp-start').value || today();
+  if(id){
+    const e = DB.employees.find(x=>x.id===id);
+    Object.assign(e, {name, cargo, baseSalary, nuit, startDate});
+    const statusEl = document.getElementById('f-emp-status');
+    if(statusEl) e.status = statusEl.value;
+  } else {
+    DB.employees.push({id:uid(), name, cargo, baseSalary, nuit, startDate, status:'Ativo'});
+  }
+  save(); closeModal(); toast('Funcionário guardado.'); navigate('contabilidade');
+}
+function deleteEmployee(id){
+  confirmAction('Eliminar este funcionário? O histórico de assiduidade/adiantamentos/descontos dele também será removido.', ()=>{
+    recordDeletion('employees', id);
+    DB.employees = DB.employees.filter(e=>e.id!==id);
+    DB.attendance = DB.attendance.filter(a=>a.employeeId!==id);
+    DB.salaryAdvances = DB.salaryAdvances.filter(a=>a.employeeId!==id);
+    DB.salaryDeductions = DB.salaryDeductions.filter(d=>d.employeeId!==id);
+    save(); toast('Funcionário eliminado.','bad'); navigate('contabilidade');
+  });
+}
+function openAttendanceModal(employeeId){
+  const emp = DB.employees.find(e=>e.id===employeeId);
+  const att = attendanceFor(employeeId, folhaMonth);
+  openModal('Assiduidade — '+emp.name+' ('+monthLabel(folhaMonth)+')', `
+    <div class="field-row cols-2">
+      <div class="field"><label>Dias úteis no mês</label><input type="number" id="f-att-uteis" value="${att?att.diasUteis:22}"></div>
+      <div class="field"><label>Dias de falta</label><input type="number" id="f-att-falta" value="${att?att.diasFalta:0}"></div>
+    </div>
+    <div class="field"><label>Notas (opcional)</label><input id="f-att-notes" value="${att?att.notes||'':''}"></div>
+    <p style="font-size:11.5px;color:var(--ink-soft);">O salário do mês é calculado proporcionalmente: salário base × (dias úteis − faltas) / dias úteis.</p>
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="saveAttendance('${employeeId}')">Guardar</button>`);
+}
+function saveAttendance(employeeId){
+  const diasUteis = Number(document.getElementById('f-att-uteis').value)||22;
+  const diasFalta = Number(document.getElementById('f-att-falta').value)||0;
+  const notes = document.getElementById('f-att-notes').value.trim();
+  let att = attendanceFor(employeeId, folhaMonth);
+  if(att){ Object.assign(att, {diasUteis, diasFalta, notes}); }
+  else { DB.attendance.push({id:uid(), employeeId, month:folhaMonth, diasUteis, diasFalta, notes}); }
+  save(); closeModal(); toast('Assiduidade guardada.'); navigate('contabilidade');
+}
+function openAdvanceModal(employeeId){
+  const emp = DB.employees.find(e=>e.id===employeeId);
+  const existing = DB.salaryAdvances.filter(a=>a.employeeId===employeeId && a.month===folhaMonth);
+  openModal('Adiantamento — '+emp.name+' ('+monthLabel(folhaMonth)+')', `
+    <div class="field-row cols-2">
+      <div class="field"><label>Valor (MT)</label><input type="number" id="f-adv-amount" value="0"></div>
+      <div class="field"><label>Data</label><input type="date" id="f-adv-date" value="${today()}"></div>
+    </div>
+    <div class="field"><label>Notas (opcional)</label><input id="f-adv-notes"></div>
+    ${existing.length? `<p style="font-size:12px;font-weight:600;margin-bottom:6px;">Adiantamentos já registados este mês:</p>${existing.map(a=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid var(--line);font-size:12.5px;"><span>${fmtDate(a.date)} — ${fmt(a.amount)} ${a.notes?'('+a.notes+')':''}</span><button class="btn btn-sm btn-danger" onclick="deleteAdvance('${a.id}')">${ic('trash',12)}</button></div>`).join('')}` : ''}
+  `, `<button class="btn" onclick="closeModal()">Fechar</button><button class="btn btn-primary" onclick="saveAdvance('${employeeId}')">Adicionar</button>`);
+}
+function saveAdvance(employeeId){
+  const amount = Number(document.getElementById('f-adv-amount').value)||0;
+  if(amount<=0){ toast('Indique um valor válido.','bad'); return; }
+  DB.salaryAdvances.push({id:uid(), employeeId, month:folhaMonth, amount, date:document.getElementById('f-adv-date').value||today(), notes:document.getElementById('f-adv-notes').value.trim()});
+  save(); toast('Adiantamento registado.'); openAdvanceModal(employeeId);
+}
+function deleteAdvance(id){
+  recordDeletion('salaryAdvances', id);
+  DB.salaryAdvances = DB.salaryAdvances.filter(a=>a.id!==id);
+  save(); toast('Adiantamento removido.','bad');
+  const a = document.querySelector('#modal-root');
+  closeModal();
+  navigate('contabilidade');
+}
+function openDeductionModal(employeeId){
+  const emp = DB.employees.find(e=>e.id===employeeId);
+  const existing = DB.salaryDeductions.filter(d=>d.employeeId===employeeId && d.month===folhaMonth);
+  openModal('Desconto — '+emp.name+' ('+monthLabel(folhaMonth)+')', `
+    <div class="field-row cols-2">
+      <div class="field"><label>Valor (MT)</label><input type="number" id="f-ded-amount" value="0"></div>
+      <div class="field"><label>Data</label><input type="date" id="f-ded-date" value="${today()}"></div>
+    </div>
+    <div class="field"><label>Motivo</label><input id="f-ded-reason" placeholder="Ex: falta não justificada / dano de material"></div>
+    ${existing.length? `<p style="font-size:12px;font-weight:600;margin-bottom:6px;">Descontos já registados este mês:</p>${existing.map(d=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid var(--line);font-size:12.5px;"><span>${fmtDate(d.date)} — ${fmt(d.amount)} (${d.reason})</span><button class="btn btn-sm btn-danger" onclick="deleteDeduction('${d.id}')">${ic('trash',12)}</button></div>`).join('')}` : ''}
+  `, `<button class="btn" onclick="closeModal()">Fechar</button><button class="btn btn-primary" onclick="saveDeduction('${employeeId}')">Adicionar</button>`);
+}
+function saveDeduction(employeeId){
+  const amount = Number(document.getElementById('f-ded-amount').value)||0;
+  const reason = document.getElementById('f-ded-reason').value.trim();
+  if(amount<=0){ toast('Indique um valor válido.','bad'); return; }
+  if(!reason){ toast('Indique o motivo do desconto.','bad'); return; }
+  DB.salaryDeductions.push({id:uid(), employeeId, month:folhaMonth, amount, reason, date:document.getElementById('f-ded-date').value||today()});
+  save(); toast('Desconto registado.'); openDeductionModal(employeeId);
+}
+function deleteDeduction(id){
+  recordDeletion('salaryDeductions', id);
+  DB.salaryDeductions = DB.salaryDeductions.filter(d=>d.id!==id);
+  save(); toast('Desconto removido.','bad');
+  closeModal();
+  navigate('contabilidade');
+}
+function openIrpsTableModal(){
+  const table = irpsTableResolved();
+  openModal('Taxas de INSS e tabela de IRPS', `
+    <div class="field-row cols-2">
+      <div class="field"><label>INSS — funcionário (%)</label><input type="number" id="f-inss-emp" value="${DB.settings.inssEmployeeRate||3}"></div>
+      <div class="field"><label>INSS — entidade empregadora (%)</label><input type="number" id="f-inss-pat" value="${DB.settings.inssEmployerRate||4}"></div>
+    </div>
+    <p style="font-size:12px;font-weight:600;margin:10px 0 4px;">Escalões de IRPS mensal (trabalho dependente)</p>
+    <div id="irps-table-rows">
+      ${table.map((r,i)=>`<div class="field-row cols-2" style="align-items:flex-end;">
+        <div class="field"><label>Até (MT)${r.ate===Infinity?' — último escalão':''}</label><input class="irps-ate" value="${r.ate===Infinity?'':r.ate}" ${r.ate===Infinity?'disabled placeholder="sem limite"':''}></div>
+        <div class="field"><label>Taxa (%)</label><input type="number" class="irps-taxa" value="${r.taxa}" style="width:90px;"></div>
+      </div>`).join('')}
+    </div>
+    <p style="font-size:11.5px;color:var(--ink-soft);">A "parcela a abater" de cada escalão é recalculada automaticamente para manter a progressividade contínua ao alterar as taxas/limites. Valores de referência (Guia Fiscal 2026) — confirme sempre com um contabilista antes de usar num pagamento oficial.</p>
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="saveIrpsTable()">Guardar</button>`);
+}
+function saveIrpsTable(){
+  DB.settings.inssEmployeeRate = Number(document.getElementById('f-inss-emp').value)||3;
+  DB.settings.inssEmployerRate = Number(document.getElementById('f-inss-pat').value)||4;
+  const ates = [...document.querySelectorAll('#irps-table-rows .irps-ate')].map(i=>i.value.trim());
+  const taxas = [...document.querySelectorAll('#irps-table-rows .irps-taxa')].map(i=>Number(i.value)||0);
+  // recalcula a "parcela a abater" de cada escalão para que a função continue
+  // contínua nas fronteiras (sem saltos), partindo de abater=0 no 1º escalão.
+  let abaterAnterior = 0, ateAnterior = 0;
+  const newTable = ates.map((ateStr, i)=>{
+    const ate = ateStr==='' ? Infinity : Number(ateStr);
+    const taxa = taxas[i];
+    const abater = i===0 ? 0 : Math.round(((ateAnterior*taxa/100) - (ateAnterior*(taxas[i-1]||0)/100 - abaterAnterior))*100)/100;
+    abaterAnterior = abater; ateAnterior = ate;
+    return { ate: ate===Infinity?'Infinity':ate, taxa, abater };
+  });
+  DB.settings.irpsTable = newTable;
+  save(); closeModal(); toast('Taxas de INSS/IRPS atualizadas.'); navigate('contabilidade');
+}
+function printFolhaSalarios(){
+  const employees = [...DB.employees].filter(e=>e.status!=='Inativo').sort((a,b)=>a.name.localeCompare(b.name));
+  let body = `<div class="table-wrap"><table style="width:100%;font-size:11px;"><thead><tr><th>Funcionário</th><th>Salário base</th><th>Faltas</th><th>Proporcional</th><th>INSS</th><th>IRPS</th><th>Adiant.</th><th>Descontos</th><th>Líquido</th></tr></thead><tbody>`;
+  let totalLiquido = 0;
+  employees.forEach(emp=>{
+    const p = computePayslip(emp, folhaMonth);
+    totalLiquido += p.liquido;
+    body += `<tr><td>${emp.name}</td><td>${fmt(p.salarioBase)}</td><td>${p.diasFalta}/${p.diasUteis}</td><td>${fmt(p.salarioProporcional)}</td><td>${fmt(p.inssFuncionario)}</td><td>${fmt(p.irps)}</td><td>${fmt(p.adiantamentos)}</td><td>${fmt(p.descontos)}</td><td><strong>${fmt(p.liquido)}</strong></td></tr>`;
+  });
+  body += `</tbody></table></div><p style="margin-top:10px;font-weight:700;">Total líquido a pagar: ${fmt(totalLiquido)}</p>`;
+  const win = window.open('', '_blank');
+  win.document.write(`<html><head><title>Folha de Salários — ${monthLabel(folhaMonth)}</title></head><body style="font-family:sans-serif;padding:20px;">${printDocHeader('FOLHA DE SALÁRIOS', monthLabel(folhaMonth))}${body}${printDocFooter()}</body></html>`);
+  win.document.close(); win.focus(); win.print();
+}
+
+/* =========================================================================
+   REQUISIÇÕES INTERNAS DE FUNDOS — pedido (quem, quanto, para quê), com
+   aprovação/rejeição pelo administrador. Nota: como "Contabilidade" só está
+   acessível a quem tem perfil Administrador, por agora é o próprio admin
+   quem regista o pedido (ex.: feito verbalmente pela Yassira) e decide —
+   dar a cada funcionária acesso direto para submeter o seu próprio pedido
+   exigiria abrir uma página fora deste módulo, não incluído nesta ronda.
+   ========================================================================= */
+function renderRequisicoes(el){
+  const reqs = [...DB.fundRequests].sort((a,b)=>(b.date+b.id).localeCompare(a.date+a.id));
+  const pendentes = reqs.filter(r=>r.status==='Pendente').length;
+  el.innerHTML = `
+    <div class="section-head"><h3 style="margin:0;font-size:14px;">Requisições de fundos${pendentes?` <span class="tag tag-warn">${pendentes} pendente(s)</span>`:''}</h3><div class="actions"><button class="btn btn-bronze" onclick="openFundRequestModal()">${ic('plus',14)} Nova requisição</button></div></div>
+    <div class="table-wrap">
+      <table><thead><tr><th>Data</th><th>Requisitado por</th><th>Valor</th><th>Motivo</th><th>Estado</th><th></th></tr></thead>
+      <tbody>
+        ${reqs.map(r=>`<tr>
+          <td>${fmtDate(r.date)}</td>
+          <td>${r.requestedBy}</td>
+          <td><strong>${fmt(r.amount)}</strong></td>
+          <td>${r.reason}</td>
+          <td>${r.status==='Pendente'?'<span class="tag tag-warn">Pendente</span>':r.status==='Aprovada'?`<span class="tag tag-good">Aprovada por ${r.decidedBy}</span>`:`<span class="tag tag-bad">Rejeitada por ${r.decidedBy}</span>`}</td>
+          <td style="white-space:nowrap;">
+            ${r.status==='Pendente'?`<button class="btn btn-sm" onclick="decideFundRequest('${r.id}','Aprovada')">Aprovar</button><button class="btn btn-sm btn-danger" onclick="decideFundRequest('${r.id}','Rejeitada')">Rejeitar</button>`:''}
+            <button class="btn btn-sm btn-danger" onclick="deleteFundRequest('${r.id}')">${ic('trash',13)}</button>
+          </td>
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="6">Sem requisições registadas.</td></tr>`}
+      </tbody></table>
+    </div>
+  `;
+}
+function openFundRequestModal(){
+  openModal('Nova requisição de fundos', `
+    <div class="field"><label>Requisitado por</label><input id="f-req-by" placeholder="Ex: Yassira / Generosa"></div>
+    <div class="field-row cols-2">
+      <div class="field"><label>Valor (MT)</label><input type="number" id="f-req-amount" value="0"></div>
+      <div class="field"><label>Data</label><input type="date" id="f-req-date" value="${today()}"></div>
+    </div>
+    <div class="field"><label>Para quê</label><input id="f-req-reason" placeholder="Ex: compra de produtos de limpeza"></div>
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="saveFundRequest()">Guardar</button>`);
+}
+function saveFundRequest(){
+  const requestedBy = document.getElementById('f-req-by').value.trim();
+  const amount = Number(document.getElementById('f-req-amount').value)||0;
+  const reason = document.getElementById('f-req-reason').value.trim();
+  if(!requestedBy){ toast('Indique quem está a requisitar.','bad'); return; }
+  if(amount<=0){ toast('Indique um valor válido.','bad'); return; }
+  if(!reason){ toast('Indique o motivo.','bad'); return; }
+  DB.fundRequests.push({id:uid(), requestedBy, amount, reason, date:document.getElementById('f-req-date').value||today(), status:'Pendente', decidedBy:'', decidedAt:''});
+  save(); closeModal(); toast('Requisição registada.'); navigate('contabilidade');
+}
+function decideFundRequest(id, status){
+  const r = DB.fundRequests.find(x=>x.id===id);
+  if(!r) return;
+  confirmAction((status==='Aprovada'?'Aprovar':'Rejeitar')+' esta requisição de '+fmt(r.amount)+' ('+r.requestedBy+')?', ()=>{
+    r.status = status; r.decidedBy = session?session.name:'—'; r.decidedAt = new Date().toISOString();
+    save(); toast('Requisição '+status.toLowerCase()+'.'); navigate('contabilidade');
+  });
+}
+function deleteFundRequest(id){
+  confirmAction('Eliminar este registo de requisição?', ()=>{
+    recordDeletion('fundRequests', id);
+    DB.fundRequests = DB.fundRequests.filter(r=>r.id!==id);
+    save(); toast('Requisição eliminada.','bad'); navigate('contabilidade');
+  });
+}
+
 function printDocHeader(title, subtitle){
   return `
     <div style="text-align:center;margin-bottom:16px;">
@@ -4550,7 +5186,7 @@ function saveExpense(id){
   save(); closeModal(); navigate('contabilidade');
 }
 function deleteExpense(id){
-  confirmAction('Eliminar esta despesa?', ()=>{ DB.expenses = DB.expenses.filter(e=>e.id!==id); save(); toast('Despesa eliminada.','bad'); navigate('contabilidade'); });
+  confirmAction('Eliminar esta despesa?', ()=>{ recordDeletion('expenses', id); DB.expenses = DB.expenses.filter(e=>e.id!==id); save(); toast('Despesa eliminada.','bad'); navigate('contabilidade'); });
 }
 
 /* =========================================================================

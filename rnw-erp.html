@@ -442,6 +442,9 @@ const ICONS = {
   message:'<path d="M21 11.5a8.4 8.4 0 0 1-8.9 8.4 8.6 8.6 0 0 1-3.8-.9L3 21l1.9-5.7a8.3 8.3 0 0 1-1.1-4.3 8.4 8.4 0 0 1 8.9-8.4 8.5 8.5 0 0 1 8.3 8.2z"/>',
 };
 function ic(name,size=16){return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]||''}</svg>`;}
+// Remove acentos e baixa para minúsculas — usado para pesquisas que devem
+// encontrar "jose" mesmo escrito como "José", "Zé", etc.
+function normText(s){ return String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase(); }
 function searchBoxHTML(id, value, placeholder, varName, page){
   const v = value || '';
   const esc = String(v).replace(/"/g,'&quot;');
@@ -2623,6 +2626,9 @@ function saveProf(id){
 let cart = [];
 let posTab = 'servicos';
 let posClientId = '';
+let posClientSearch = '';
+function selectPosClient(id){ posClientId = id; posClientSearch = ''; navigate('vendas'); }
+function clearPosClient(){ posClientId = ''; posClientSearch = ''; navigate('vendas'); }
 let posSearch = '';
 let vendaView = 'nova';
 let vendaSearchQuery = '';
@@ -2677,10 +2683,24 @@ RENDERERS.vendas = function(el){
       <div class="pos-cart">
         <div style="padding:14px 16px;border-bottom:1px solid var(--line);">
           <label style="font-size:11px;font-weight:700;color:var(--ink-soft);">CLIENTE</label>
-          <select style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:7px;margin-top:4px;" onchange="posClientId=this.value;navigate('vendas')">
-            <option value="">Cliente avulso</option>
-            ${DB.clients.map(c=>`<option value="${c.id}" ${posClientId===c.id?'selected':''}>${c.name}${c.special?' ★':''}${c.superClient?' ♦':''}</option>`).join('')}
-          </select>
+          ${(()=>{
+            const selected = posClientId ? DB.clients.find(c=>c.id===posClientId) : null;
+            if(selected){
+              return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;margin-top:4px;background:var(--cream);">
+                <span style="font-size:13px;font-weight:600;">${selected.name}${selected.special?' ★':''}${selected.superClient?' ♦':''}</span>
+                <button type="button" class="btn btn-sm" onclick="clearPosClient()">Trocar</button>
+              </div>`;
+            }
+            const q = normText(posClientSearch);
+            const matches = q ? DB.clients.filter(c=>normText(c.name).includes(q)).slice(0,30) : [];
+            const esc = String(posClientSearch||'').replace(/"/g,'&quot;');
+            return `
+              <div class="search-box" style="width:100%;max-width:none;margin-top:4px;">${ic('search',14)}<input id="pos-client-search-input" value="${esc}" placeholder="Pesquisar cliente pelo nome (ou deixar em branco = Cliente avulso)..." oninput="posClientSearch=this.value;navigate('vendas')" autocomplete="off"></div>
+              ${posClientSearch? `<div style="border:1px solid var(--line);border-top:none;border-radius:0 0 7px 7px;max-height:190px;overflow:auto;">
+                ${matches.length? matches.map(c=>`<div style="padding:7px 10px;font-size:12.5px;cursor:pointer;border-top:1px solid var(--line);" onmousedown="event.preventDefault();selectPosClient('${c.id}')">${c.name}${c.special?' ★':''}${c.superClient?' ♦':''}</div>`).join('') : `<div style="padding:7px 10px;font-size:12px;color:var(--ink-soft);border-top:1px solid var(--line);">Nenhum cliente encontrado para "${posClientSearch}".</div>`}
+              </div>` : `<p style="font-size:10.5px;color:var(--ink-soft);margin:6px 0 0;">Escreva para procurar — sem seleção fica como Cliente avulso.</p>`}
+            `;
+          })()}
           ${(()=>{ const c = posClientId? DB.clients.find(x=>x.id===posClientId):null;
             if(c&&(c.special||c.superClient)){
               const label = c.superClient? '♦ Super Cliente — pode comprar a crédito, com preços/descontos definidos pelo Administrador' : '★ Cliente especial — produtos vendidos com preço aberto';

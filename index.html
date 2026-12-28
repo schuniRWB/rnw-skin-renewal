@@ -398,6 +398,7 @@ const NAV = [
   {id:'fornecedores', label:'Fornecedores', icon:'truck'},
   {id:'profissionais', label:'Profissionais', icon:'users'},
   {group:'Gestão'},
+  {id:'requisicoes', label:'Requisições', icon:'clipboard'},
   {id:'relatorios', label:'Relatórios', icon:'chart'},
   {id:'contabilidade', label:'Contabilidade', icon:'coin'},
   {id:'usuarios', label:'Utilizadores', icon:'shield'},
@@ -406,9 +407,9 @@ const NAV = [
 
 /* Which pages each profile can access. Administrador always has full access. */
 const ROLE_ACCESS = {
-  'Administrador': ['dashboard','agenda','vendas','encomendas','caixa','clientes','servicos','produtos','estoque','compras','fornecedores','profissionais','relatorios','contabilidade','usuarios','config','precosmassa'],
-  'Recepção': ['dashboard','agenda','vendas','encomendas','caixa','clientes'],
-  'Esteticista': ['dashboard','agenda','clientes'],
+  'Administrador': ['dashboard','agenda','vendas','encomendas','caixa','clientes','servicos','produtos','estoque','compras','fornecedores','profissionais','requisicoes','relatorios','contabilidade','usuarios','config','precosmassa'],
+  'Recepção': ['dashboard','agenda','vendas','encomendas','caixa','clientes','requisicoes'],
+  'Esteticista': ['dashboard','agenda','clientes','requisicoes'],
 };
 function allowedPages(){
   return ROLE_ACCESS[session ? session.role : ''] || ['dashboard'];
@@ -440,6 +441,7 @@ const ICONS = {
   cartdown:'<circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2 3h2l2.4 12.2a2 2 0 0 0 2 1.6h8.8a2 2 0 0 0 2-1.6L21 7H6"/><path d="M17 1v7"/><path d="M14 5l3 3 3-3"/>',
   bell:'<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a1.99 1.99 0 0 1-3.4 0"/>',
   message:'<path d="M21 11.5a8.4 8.4 0 0 1-8.9 8.4 8.6 8.6 0 0 1-3.8-.9L3 21l1.9-5.7a8.3 8.3 0 0 1-1.1-4.3 8.4 8.4 0 0 1 8.9-8.4 8.5 8.5 0 0 1 8.3 8.2z"/>',
+  clipboard:'<rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1"/><line x1="9" y1="10" x2="15" y2="10"/><line x1="9" y1="14" x2="15" y2="14"/><line x1="9" y1="18" x2="13" y2="18"/>',
 };
 function ic(name,size=16){return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]||''}</svg>`;}
 // Remove acentos e baixa para minúsculas — usado para pesquisas que devem
@@ -795,11 +797,14 @@ function bootstrapDB(company, admin){
     appointments: [], sales: [], stockMovements: [], expenses: [], cashSessions: [], saleDeletions: [], deletedRecordIds: [],
     suppliers: [], serviceCategories: [...SERVICE_CATS_DEFAULT], pettyCash: {fundEntries:[]},
     customerOrders: [], purchaseOrders: [], cashMovements: [],
-    fixedAssets: [], employees: [], attendance: [], salaryAdvances: [], salaryDeductions: [], fundRequests: [],
+    fixedAssets: [], employees: [], attendance: [], salaryAdvances: [], salaryDeductions: [], fundRequests: [], requisicoes: [], advancePayments: [],
     users: [{id:uid(), name:admin.name, role:'Administrador', pin:admin.pin}],
     settings: {
       companyName: company.name || 'RENW Skin Renewal',
       nextInvoice: 1,
+      nextRequisicao: 1,
+      nextAgendamento: 1,
+      nextAdiantamento: 1,
       address: company.address || '',
       phone: company.phone || '',
       nuit: company.nuit || '',
@@ -842,6 +847,24 @@ function migrate(db){
   db.salaryAdvances = db.salaryAdvances || [];
   db.salaryDeductions = db.salaryDeductions || [];
   db.fundRequests = db.fundRequests || [];
+  db.requisicoes = db.requisicoes || [];
+  db.settings.nextRequisicao = db.settings.nextRequisicao!=null ? db.settings.nextRequisicao : 1;
+  db.requisicoes.forEach(r=>{ if(!r.historico) r.historico = []; if(!r.itens) r.itens = []; });
+  db.advancePayments = db.advancePayments || [];
+  db.settings.nextAdiantamento = db.settings.nextAdiantamento!=null ? db.settings.nextAdiantamento : 1;
+  // Agendamentos ganham um número próprio (para o painel) e um histórico de
+  // reagendamentos/cancelamento — registos antigos recebem estes campos em
+  // branco/zero, nunca forçamos dados que não existiam.
+  db.settings.nextAgendamento = db.settings.nextAgendamento!=null ? db.settings.nextAgendamento : 1;
+  let maxApptNum = 0;
+  db.appointments.forEach(a=>{
+    if(!a.reagendamentos) a.reagendamentos = [];
+    if(a.cancelReason===undefined) a.cancelReason = '';
+    if(a.cancelBy===undefined) a.cancelBy = '';
+    if(a.numero==null){ a.numero = db.settings.nextAgendamento++; }
+    if(a.numero>maxApptNum) maxApptNum = a.numero;
+  });
+  if(db.settings.nextAgendamento<=maxApptNum) db.settings.nextAgendamento = maxApptNum+1;
   db.users.forEach(u=>{ if(!u.id) u.id = uid(); });
   db.clients.forEach(c=>{ if(c.special==null) c.special = false; if(c.superClient==null) c.superClient = false; });
   db.stockMovements.forEach(m=>{ if(m.supplierId===undefined) m.supplierId = null; });
@@ -885,7 +908,7 @@ function migrate(db){
 // preço de um produto) não seja apagada só por o DOCUMENTO INTEIRO do outro
 // aparelho ter uma gravação mais recente — era isto que fazia um preço
 // recém-editado voltar a 0,00 MT quando outro aparelho sincronizava por perto.
-const MERGE_ID_ARRAY_FIELDS = ['appointments','sales','clients','products','services','professionals','expenses','customerOrders','purchaseOrders','clientPackages','stockMovements','cashMovements','reconciliations','suppliers','users','cashSessions','saleDeletions','fixedAssets','employees','attendance','salaryAdvances','salaryDeductions','fundRequests'];
+const MERGE_ID_ARRAY_FIELDS = ['appointments','sales','clients','products','services','professionals','expenses','customerOrders','purchaseOrders','clientPackages','stockMovements','cashMovements','reconciliations','suppliers','users','cashSessions','saleDeletions','fixedAssets','employees','attendance','salaryAdvances','salaryDeductions','fundRequests','requisicoes','advancePayments'];
 let _mtBaseline = {};
 // Grava o estado atual de cada registo (sem contar o próprio _mt) para poder
 // detetar, na próxima gravação, quais registos mudaram NESTE aparelho desde
@@ -898,7 +921,7 @@ let _mtBaseline = {};
 // alteração a um só campo (p.ex. o telefone da empresa) podia ser ignorada
 // sempre que o "documento base" (escolhido pelo _lastModified geral) fosse o
 // outro aparelho, mesmo sem qualquer alteração a esse campo em concreto lá.
-const SETTINGS_FIELDS_TO_TRACK = ['companyName','nextInvoice','address','phone','nuit','ivaRate','irpcRate','transportRatePerKg','inssEmployeeRate','inssEmployerRate','irpsTable','assetCategories'];
+const SETTINGS_FIELDS_TO_TRACK = ['companyName','nextInvoice','nextRequisicao','nextAgendamento','nextAdiantamento','address','phone','nuit','ivaRate','irpcRate','transportRatePerKg','inssEmployeeRate','inssEmployerRate','irpsTable','assetCategories'];
 // Tabela de IRPS por defeito (retenção mensal sobre trabalho dependente) e taxas
 // de INSS — valores de referência pesquisados (Guia Fiscal 2026), mas as
 // constantes exatas de "parcela a abater" por escalão são as que têm maior
@@ -1073,6 +1096,33 @@ function dedupeInvoiceNumbers(sales, settings){
     settings.nextInvoice = maxInvoice+1;
   }
 }
+// Mesmo problema do número de fatura (dois aparelhos a criar o mesmo número
+// de "numero" antes de sincronizarem), generalizado para qualquer entidade
+// com um contador sequencial simples — requisições, agendamentos, adiantamentos.
+function dedupeNumeroField(records, settings, settingsKey){
+  if(!Array.isArray(records) || !records.length) return;
+  const groups = new Map();
+  records.forEach(r=>{
+    if(!r || r.numero==null) return;
+    if(!groups.has(r.numero)) groups.set(r.numero, []);
+    groups.get(r.numero).push(r);
+  });
+  let maxNumero = records.reduce((m,r)=> Math.max(m, r && r.numero || 0), 0);
+  groups.forEach(group=>{
+    if(group.length<=1) return;
+    group.sort((a,b)=>(a._mt||0)-(b._mt||0));
+    for(let i=1;i<group.length;i++){
+      maxNumero++;
+      group[i].numero = maxNumero;
+    }
+  });
+  if(settings && (settings[settingsKey]==null || settings[settingsKey]<=maxNumero)){
+    settings[settingsKey] = maxNumero+1;
+  }
+}
+function dedupeRequisicaoNumbers(requisicoes, settings){ dedupeNumeroField(requisicoes, settings, 'nextRequisicao'); }
+function dedupeAgendamentoNumbers(appointments, settings){ dedupeNumeroField(appointments, settings, 'nextAgendamento'); }
+function dedupeAdiantamentoNumbers(advancePayments, settings){ dedupeNumeroField(advancePayments, settings, 'nextAdiantamento'); }
 // O objeto "settings" (nome da empresa, telefone, NUIT, taxas...) não é uma
 // lista de registos, por isso não entrava no mecanismo acima — uma alteração
 // a um único campo podia ser silenciosamente perdida sempre que o aparelho
@@ -1092,6 +1142,11 @@ function mergeSettings(baseSettings, otherSettings){
   // por causa da escolha de campo acima (dedupeInvoiceNumbers também o avança
   // à parte, depois desta fusão).
   merged.nextInvoice = Math.max(Number(baseSettings.nextInvoice)||1, Number(otherSettings.nextInvoice)||1);
+  // O número de requisição segue a mesma regra: nunca pode recuar nem repetir-se
+  // entre dois aparelhos, por isso toma sempre o maior dos dois contadores.
+  merged.nextRequisicao = Math.max(Number(baseSettings.nextRequisicao)||1, Number(otherSettings.nextRequisicao)||1);
+  merged.nextAgendamento = Math.max(Number(baseSettings.nextAgendamento)||1, Number(otherSettings.nextAgendamento)||1);
+  merged.nextAdiantamento = Math.max(Number(baseSettings.nextAdiantamento)||1, Number(otherSettings.nextAdiantamento)||1);
   merged._fieldMt = {...baseMt};
   Object.keys(otherMt).forEach(f=>{ merged._fieldMt[f] = Math.max(otherMt[f], baseMt[f]||0); });
   return merged;
@@ -1136,6 +1191,15 @@ function mergeDB(localDB, remoteDB){
   if(Array.isArray(merged.sales) && merged.settings){
     merged.settings = {...merged.settings};
     dedupeInvoiceNumbers(merged.sales, merged.settings);
+  }
+  if(Array.isArray(merged.requisicoes) && merged.settings){
+    dedupeRequisicaoNumbers(merged.requisicoes, merged.settings);
+  }
+  if(Array.isArray(merged.appointments) && merged.settings){
+    dedupeAgendamentoNumbers(merged.appointments, merged.settings);
+  }
+  if(Array.isArray(merged.advancePayments) && merged.settings){
+    dedupeAdiantamentoNumbers(merged.advancePayments, merged.settings);
   }
   // Uma venda apagada por um administrador nunca pode "ressuscitar" vinda de
   // um aparelho atrasado que ainda tinha a cópia local antiga — o registo da
@@ -1418,7 +1482,7 @@ function buildNav(){
     document.getElementById('sidebar-backdrop').classList.remove('show');
   }));
 }
-const PAGE_TITLES = {dashboard:'Painel',agenda:'Agenda',vendas:'Vendas / Ponto de Venda',encomendas:'Encomendas de Clientes',caixa:'Caixa',clientes:'Clientes',servicos:'Serviços',produtos:'Produtos',estoque:'Estoque',compras:'Compras a Fornecedores',fornecedores:'Fornecedores',profissionais:'Profissionais',relatorios:'Relatórios',contabilidade:'Contabilidade',usuarios:'Utilizadores',config:'Configurações',precosmassa:'Editar preços em massa'};
+const PAGE_TITLES = {dashboard:'Painel',agenda:'Agenda',vendas:'Vendas / Ponto de Venda',encomendas:'Encomendas de Clientes',caixa:'Caixa',clientes:'Clientes',servicos:'Serviços',produtos:'Produtos',estoque:'Estoque',compras:'Compras a Fornecedores',fornecedores:'Fornecedores',profissionais:'Profissionais',requisicoes:'Requisições',relatorios:'Relatórios',contabilidade:'Contabilidade',usuarios:'Utilizadores',config:'Configurações',precosmassa:'Editar preços em massa'};
 const RENDERERS = {};
 function navigate(page){
   if(!canAccess(page)){ page = 'dashboard'; }
@@ -1631,37 +1695,102 @@ function daysUntilBirthday(birthdayStr){
    AGENDA
    ========================================================================= */
 let agendaDate = today();
+// Painel geral de agendamentos — uma só tabela filtrável (dia/semana/mês,
+// cliente, serviço, profissional, estado) com ações de um clique
+// (Confirmar/Cancelar/Reagendar/Efectuado), em vez de ter de abrir cada
+// agendamento individualmente para ver ou mudar o que quer que seja.
+let agendaRangeMode = 'dia'; // 'dia' | 'semana' | 'mes'
+let agendaSearch = '';
+let agendaFilterProf = 'Todos';
+let agendaFilterStatus = 'Todos';
+function appointmentValor(a){ const s=serviceById(a.serviceId); if(!s) return 0; return s.type==='pacote'? s.packagePrice : s.price; }
+function appointmentAdvance(a){ return DB.advancePayments.find(ap=>ap.refType==='agendamento' && ap.refId===a.id && ap.status!=='Cancelado'); }
+function weekStart(dateStr){ const d=new Date(dateStr+'T00:00:00'); const day=(d.getDay()+6)%7; d.setDate(d.getDate()-day); return d.toISOString().slice(0,10); }
+function agendaRangeAppointments(){
+  if(agendaRangeMode==='dia') return DB.appointments.filter(a=>a.date===agendaDate);
+  if(agendaRangeMode==='semana'){ const ws=weekStart(agendaDate); const we=addDays(ws,6); return DB.appointments.filter(a=>a.date>=ws && a.date<=we); }
+  const ym = agendaDate.slice(0,7);
+  return DB.appointments.filter(a=>a.date.slice(0,7)===ym);
+}
 RENDERERS.agenda = function(el){
-  const appts = DB.appointments.filter(a=>a.date===agendaDate).sort((a,b)=>a.time.localeCompare(b.time));
+  let appts = agendaRangeAppointments();
+  if(agendaFilterProf!=='Todos') appts = appts.filter(a=>a.professionalId===agendaFilterProf);
+  if(agendaFilterStatus!=='Todos') appts = appts.filter(a=>a.status===agendaFilterStatus);
+  if(agendaSearch.trim()){
+    const q = normText(agendaSearch);
+    appts = appts.filter(a=>{ const s=serviceById(a.serviceId); return normText(clientName(a.clientId)).includes(q) || (s&&normText(s.name).includes(q)); });
+  }
+  appts = [...appts].sort((a,b)=> (a.date+a.time).localeCompare(b.date+b.time));
+  const comSinal = appts.filter(a=>appointmentAdvance(a)).length;
+  const pendConfirm = appts.filter(a=>a.status==='agendado').length;
   el.innerHTML = `
     <div class="section-head">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <input type="date" value="${agendaDate}" class="field" style="padding:8px 10px;border:1px solid var(--line);border-radius:7px;" onchange="agendaDate=this.value;navigate('agenda')">
-        <span style="font-size:13px;color:var(--ink-soft);text-transform:capitalize;">${fmtDateLong(agendaDate)}</span>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div class="pill-tabs" style="margin:0;">
+          <button class="pill-tab ${agendaRangeMode==='dia'?'active':''}" onclick="agendaRangeMode='dia';navigate('agenda')">Dia</button>
+          <button class="pill-tab ${agendaRangeMode==='semana'?'active':''}" onclick="agendaRangeMode='semana';navigate('agenda')">Semana</button>
+          <button class="pill-tab ${agendaRangeMode==='mes'?'active':''}" onclick="agendaRangeMode='mes';navigate('agenda')">Mês</button>
+        </div>
+        ${agendaRangeMode==='mes'?
+          `<input type="month" value="${agendaDate.slice(0,7)}" class="field" style="padding:8px 10px;border:1px solid var(--line);border-radius:7px;" onchange="agendaDate=this.value+'-01';navigate('agenda')">`
+        : `<input type="date" value="${agendaDate}" class="field" style="padding:8px 10px;border:1px solid var(--line);border-radius:7px;" onchange="agendaDate=this.value;navigate('agenda')">`}
+        <span style="font-size:13px;color:var(--ink-soft);text-transform:capitalize;">${agendaRangeMode==='semana'?('semana de '+fmtDate(weekStart(agendaDate))+' a '+fmtDate(addDays(weekStart(agendaDate),6))):fmtDateLong(agendaDate)}</span>
       </div>
       <div class="actions">
         <button class="btn" onclick="openRemindersModal()">${ic('bell',14)} Lembretes de amanhã${(()=>{ const n=DB.appointments.filter(a=>a.date===addDays(today(),1) && a.status!=='cancelado').length; return n? ' ('+n+')' : ''; })()}</button>
+        <button class="btn" onclick="openAdvancePaymentModal()">${ic('coin',14)} Registar sinal</button>
         <button class="btn btn-bronze" onclick="openAppointmentModal()">${ic('plus',14)} Novo agendamento</button>
       </div>
     </div>
+    <div class="grid-kpi" style="margin-bottom:14px;">
+      <div class="kpi-card"><div class="label">Agendamentos no período</div><div class="value">${appts.length}</div></div>
+      <div class="kpi-card"><div class="label">Por confirmar</div><div class="value" style="color:${pendConfirm?'var(--warn)':'var(--ink)'}">${pendConfirm}</div></div>
+      <div class="kpi-card"><div class="label">Com sinal pago</div><div class="value">${comSinal}</div></div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+      <select style="padding:7px 9px;border:1px solid var(--line);border-radius:7px;" onchange="agendaFilterStatus=this.value;navigate('agenda')">
+        <option ${agendaFilterStatus==='Todos'?'selected':''} value="Todos">Todos os estados</option>
+        ${Object.keys(STATUS_LABELS).map(k=>`<option value="${k}" ${agendaFilterStatus===k?'selected':''}>${STATUS_LABELS[k]}</option>`).join('')}
+      </select>
+      <select style="padding:7px 9px;border:1px solid var(--line);border-radius:7px;" onchange="agendaFilterProf=this.value;navigate('agenda')">
+        <option ${agendaFilterProf==='Todos'?'selected':''} value="Todos">Todos os profissionais</option>
+        ${DB.professionals.map(p=>`<option value="${p.id}" ${agendaFilterProf===p.id?'selected':''}>${p.name}</option>`).join('')}
+      </select>
+      ${searchBoxHTML('agenda-search', agendaSearch, 'Pesquisar cliente ou serviço...', 'agendaSearch', 'agenda')}
+    </div>
     <div class="table-wrap">
-      <table><thead><tr><th>Hora</th><th>Cliente</th><th>Serviço</th><th>Categoria</th><th>Profissional</th><th>Estado</th><th></th></tr></thead>
+      <table><thead><tr><th>Nº</th><th>Cliente</th><th>Contacto</th><th>Serviço</th><th>Profissional</th><th>Data</th><th>Hora</th><th>Valor</th><th>Sinal</th><th>Saldo</th><th>Estado</th><th></th></tr></thead>
       <tbody>
         ${appts.map(a=>{
           const s = serviceById(a.serviceId);
+          const valor = appointmentValor(a);
+          const adv = appointmentAdvance(a);
+          const sinal = adv ? adv.valorPago : 0;
+          const saldo = Math.max(0, valor-sinal);
+          const phone = clientPhone(a.clientId);
           return `<tr>
-            <td><strong>${a.time}</strong></td>
+            <td>${agendamentoNumFmt(a.numero||0)}</td>
             <td>${clientName(a.clientId)}</td>
+            <td>${phone||'—'}</td>
             <td>${s?s.name:'—'}</td>
-            <td>${s?s.category:'—'}</td>
             <td>${profName(a.professionalId)}</td>
-            <td><span class="tag ${STATUS_TAG[a.status]}">${STATUS_LABELS[a.status]}</span></td>
+            <td>${fmtDate(a.date)}</td>
+            <td><strong>${a.time}</strong></td>
+            <td>${fmt(valor)}</td>
+            <td>${sinal? `<span class="tag tag-good" title="${adv.status}">${fmt(sinal)}</span>` : '—'}</td>
+            <td>${sinal? fmt(saldo) : '—'}</td>
+            <td><span class="tag ${STATUS_TAG[a.status]}">${STATUS_LABELS[a.status]}</span>${a.status==='cancelado'&&a.cancelReason?` <span title="${a.cancelReason}" style="cursor:help;">ℹ️</span>`:''}</td>
             <td style="white-space:nowrap;">
+              ${a.status==='agendado'?`<button class="btn btn-sm" onclick="confirmarAgendamento('${a.id}')">Confirmar</button>`:''}
+              ${['agendado','confirmado'].includes(a.status)?`<button class="btn btn-sm" onclick="marcarEfectuado('${a.id}')">Efetuado</button>`:''}
+              ${!['cancelado','concluido'].includes(a.status)?`<button class="btn btn-sm" onclick="openReagendarModal('${a.id}')">Reagendar</button>`:''}
+              ${!['cancelado','concluido'].includes(a.status)?`<button class="btn btn-sm btn-danger" onclick="openCancelarAgendamentoModal('${a.id}')">Cancelar</button>`:''}
+              ${!adv?`<button class="btn btn-sm" onclick="openAdvancePaymentModal('${a.id}')" title="Registar sinal">${ic('coin',13)}</button>`:''}
               <button class="btn btn-sm" onclick="openAppointmentModal('${a.id}')">${ic('edit',13)}</button>
-              <button class="btn btn-sm btn-danger" onclick="deleteAppointment('${a.id}')">${ic('trash',13)}</button>
+              ${isAdmin()?`<button class="btn btn-sm btn-danger" onclick="deleteAppointment('${a.id}')">${ic('trash',13)}</button>`:''}
             </td>
           </tr>`;
-        }).join('') || `<tr class="empty-row"><td colspan="7">Sem agendamentos nesta data.</td></tr>`}
+        }).join('') || `<tr class="empty-row"><td colspan="12">Sem agendamentos neste período.</td></tr>`}
       </tbody></table>
     </div>
   `;
@@ -1748,10 +1877,61 @@ function saveAppointment(id){
     Object.assign(DB.appointments.find(a=>a.id===id), data);
     toast('Agendamento atualizado.');
   } else {
-    DB.appointments.push({id:uid(), linkedPackageId:null, ...data});
-    toast('Agendamento criado.');
+    const numero = DB.settings.nextAgendamento;
+    DB.settings.nextAgendamento++;
+    DB.appointments.push({id:uid(), numero, linkedPackageId:null, reagendamentos:[], cancelReason:'', cancelBy:'', ...data});
+    toast('Agendamento '+agendamentoNumFmt(numero)+' criado.');
   }
   save(); closeModal(); navigate(currentPage);
+}
+function agendamentoNumFmt(n){ return 'AG-'+String(n).padStart(5,'0'); }
+// Ações de um clique do painel de agendamentos — cada uma regista o estado
+// novo e, quando relevante, fica também no histórico de reagendamentos para
+// nunca se perder a marcação anterior.
+function confirmarAgendamento(id){
+  const a = DB.appointments.find(x=>x.id===id); if(!a) return;
+  a.status='confirmado'; save(); toast('Agendamento '+agendamentoNumFmt(a.numero)+' confirmado.'); navigate(currentPage);
+}
+function marcarEfectuado(id){
+  const a = DB.appointments.find(x=>x.id===id); if(!a) return;
+  a.status='concluido'; save(); toast('Agendamento '+agendamentoNumFmt(a.numero)+' marcado como efetuado.'); navigate(currentPage);
+}
+function openCancelarAgendamentoModal(id){
+  const a = DB.appointments.find(x=>x.id===id); if(!a) return;
+  openModal('Cancelar agendamento '+agendamentoNumFmt(a.numero), `
+    <p style="font-size:12.5px;color:var(--ink-soft);margin-top:0;">${clientName(a.clientId)} — ${fmtDate(a.date)} ${a.time}</p>
+    <div class="field" style="margin-bottom:0;"><label>Motivo do cancelamento (obrigatório)</label><textarea id="ag-cancel-reason" rows="2"></textarea></div>
+  `, `<button class="btn" onclick="closeModal()">Voltar</button><button class="btn btn-danger" onclick="confirmCancelarAgendamento('${id}')">Cancelar agendamento</button>`);
+}
+function confirmCancelarAgendamento(id){
+  const reason = document.getElementById('ag-cancel-reason').value.trim();
+  if(!reason){ toast('Indique o motivo do cancelamento.','bad'); return; }
+  const a = DB.appointments.find(x=>x.id===id); if(!a) return;
+  a.status='cancelado'; a.cancelReason=reason; a.cancelBy=session?session.name:'';
+  save(); closeModal(); toast('Agendamento '+agendamentoNumFmt(a.numero)+' cancelado.','bad'); navigate(currentPage);
+}
+function openReagendarModal(id){
+  const a = DB.appointments.find(x=>x.id===id); if(!a) return;
+  openModal('Reagendar '+agendamentoNumFmt(a.numero), `
+    <p style="font-size:12.5px;color:var(--ink-soft);margin-top:0;">${clientName(a.clientId)} — atual: ${fmtDate(a.date)} ${a.time}${a.professionalId?' · '+profName(a.professionalId):''}</p>
+    <div class="field-row cols-2">
+      <div class="field"><label>Nova data</label><input type="date" id="rg-date" value="${a.date}"></div>
+      <div class="field"><label>Nova hora</label><input type="time" id="rg-time" value="${a.time}"></div>
+    </div>
+    <div class="field"><label>Profissional</label><select id="rg-prof"><option value="">—</option>${DB.professionals.filter(p=>p.active).map(p=>`<option value="${p.id}" ${a.professionalId===p.id?'selected':''}>${p.name}</option>`).join('')}</select></div>
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="confirmReagendar('${id}')">Reagendar</button>`);
+}
+function confirmReagendar(id){
+  const a = DB.appointments.find(x=>x.id===id); if(!a) return;
+  const newDate = document.getElementById('rg-date').value;
+  const newTime = document.getElementById('rg-time').value;
+  const newProf = document.getElementById('rg-prof').value;
+  if(!newDate || !newTime){ toast('Indique data e hora.','bad'); return; }
+  if(!a.reagendamentos) a.reagendamentos = [];
+  a.reagendamentos.push({deData:a.date, deHora:a.time, deProfissionalId:a.professionalId||null, em:new Date().toISOString(), por:session?session.name:''});
+  a.date = newDate; a.time = newTime; a.professionalId = newProf||null;
+  if(a.status==='cancelado') a.status='agendado';
+  save(); closeModal(); toast('Agendamento '+agendamentoNumFmt(a.numero)+' reagendado — histórico da marcação anterior mantido.'); navigate(currentPage);
 }
 function deleteAppointment(id){
   recordDeletion('appointments', id);
@@ -2634,6 +2814,7 @@ let vendaView = 'nova';
 let vendaSearchQuery = '';
 let vendaSearchAll = false;
 let checkoutDepositContext = null; // {orderId, depositApplied, depositMethod} — set by convertOrderToSale
+let checkoutAdvanceContext = null; // {advanceId, depositApplied, depositMethod, description} — Pagamento Adiantado aplicado a esta venda
 const IMMEDIATE_METHODS = ['Numerário','M-Pesa','E-Mola','Cartão POS','Transferência'];
 RENDERERS.vendas = function(el){
   const viewTabsHTML = `<div class="pill-tabs">
@@ -2712,7 +2893,7 @@ RENDERERS.vendas = function(el){
         <div class="pos-cart-foot">
           ${renderCartTotals()}
           <button class="btn btn-primary" style="width:100%;justify-content:center;margin-top:10px;padding:11px;" ${cart.length?'':'disabled'} onclick="openCheckoutModal()">Finalizar venda</button>
-          <button class="btn" style="width:100%;justify-content:center;margin-top:8px;" ${cart.length?'':'disabled'} onclick="cart=[];checkoutDepositContext=null;navigate('vendas')">Limpar carrinho</button>
+          <button class="btn" style="width:100%;justify-content:center;margin-top:8px;" ${cart.length?'':'disabled'} onclick="cart=[];checkoutDepositContext=null;checkoutAdvanceContext=null;navigate('vendas')">Limpar carrinho</button>
         </div>
       </div>
     </div>
@@ -2838,7 +3019,8 @@ let checkoutPayments = [];
 function checkoutTargetAmount(){
   const d = Number(document.getElementById('f-discount')?.value)||0;
   const total = Math.max(0, cartTotal()-d);
-  const deposit = checkoutDepositContext ? Math.min(checkoutDepositContext.depositApplied, total) : 0;
+  const rawDeposit = (checkoutDepositContext?checkoutDepositContext.depositApplied:0) + (checkoutAdvanceContext?checkoutAdvanceContext.depositApplied:0);
+  const deposit = Math.min(rawDeposit, total);
   return { total, deposit, remainder: Math.max(0, total-deposit) };
 }
 function openCheckoutModal(){
@@ -2866,6 +3048,16 @@ function openCheckoutModal(){
       <div style="display:flex;justify-content:space-between;color:var(--good);"><span>Sinal já pago (${checkoutDepositContext.depositMethod||''})</span><span id="co-deposit-line">− ${fmt(checkoutDepositContext.depositApplied)}</span></div>
       <div style="display:flex;justify-content:space-between;font-weight:700;border-top:1px solid var(--line);margin-top:4px;padding-top:4px;"><span>A cobrar agora</span><span id="co-remainder-line">—</span></div>
     </div>` : ''}
+    ${checkoutAdvanceContext? `<div style="background:var(--cream);border-radius:8px;padding:10px 14px;margin-bottom:13px;font-size:12px;">
+      <div style="display:flex;justify-content:space-between;"><span>Pagamento adiantado aplicado — ${checkoutAdvanceContext.description}</span><span>− ${fmt(checkoutAdvanceContext.depositApplied)}</span></div>
+      <button class="btn btn-sm" style="margin-top:6px;" onclick="removeAdvancePayment()">Remover</button>
+    </div>` : (clientOpenAdvances(posClientId).length? `<div style="background:var(--cream);border-radius:8px;padding:10px 14px;margin-bottom:13px;font-size:12px;">
+      <p style="margin:0 0 6px;font-weight:700;">Este cliente tem pagamento(s) adiantado(s) em aberto:</p>
+      ${clientOpenAdvances(posClientId).map(ap=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:3px 0;">
+        <span>${ap.descricao} — ${fmt(ap.valorPago)}</span>
+        <button class="btn btn-sm" onclick="applyAdvancePayment('${ap.id}')">Aplicar</button>
+      </div>`).join('')}
+    </div>` : '')}
     <div class="field"><label>Tipo de pagamento</label><select id="f-paytype" onchange="togglePayType()">
       <option value="imediato">Pagamento imediato (um ou vários métodos)</option>
       ${specialMethods.map(m=>`<option value="${m}">${m}</option>`).join('')}
@@ -2909,6 +3101,13 @@ function openCheckoutModal(){
   `, `<button class="btn" onclick="closeModal()">Voltar</button><button class="btn btn-primary" onclick="finalizeSale()">Confirmar pagamento</button>`);
   renderPaymentSplit();
 }
+function clientOpenAdvances(clientId){ return clientId ? DB.advancePayments.filter(ap=>ap.status==='Aberto' && ap.clientId===clientId) : []; }
+function applyAdvancePayment(id){
+  const ap = DB.advancePayments.find(x=>x.id===id); if(!ap) return;
+  checkoutAdvanceContext = {advanceId:ap.id, depositApplied:ap.valorPago, depositMethod:ap.method, description:ap.descricao};
+  openCheckoutModal();
+}
+function removeAdvancePayment(){ checkoutAdvanceContext = null; openCheckoutModal(); }
 function toggleBackdate(){
   const t = document.getElementById('f-backdate-toggle');
   const wrap = document.getElementById('f-backdate-wrap');
@@ -3112,7 +3311,14 @@ function finalizeSale(){
   DB.sales.push(sale);
   DB.settings.nextInvoice++;
   if(orderId){ const o = DB.customerOrders.find(x=>x.id===orderId); if(o) o.status='Entregue'; }
-  cart = []; posClientId=''; checkoutDepositContext = null;
+  // Um pagamento adiantado só pode ser usado UMA vez — assim que a venda é
+  // finalizada, passa a 'Liquidado' e nunca mais aparece como "em aberto"
+  // para ser aplicado de novo (evita cobrança duplicada ao cliente).
+  if(checkoutAdvanceContext){
+    const ap = DB.advancePayments.find(x=>x.id===checkoutAdvanceContext.advanceId);
+    if(ap){ ap.status='Liquidado'; ap.liquidadoVendaId=sale.id; ap.liquidadoEm=new Date().toISOString(); }
+  }
+  cart = []; posClientId=''; checkoutDepositContext = null; checkoutAdvanceContext = null;
   save(); closeModal();
   toast(backdateInfo? `Venda retroativa registada (data ${fmtDate(backdateInfo.date)}) — refletida no caixa e na contabilidade.` : 'Venda registada com sucesso.');
   printReceipt(sale);
@@ -4280,9 +4486,8 @@ RENDERERS.contabilidade = function(el){
         <button class="pill-tab ${contabTab==='ativos'?'active':''}" onclick="contabTab='ativos';navigate('contabilidade')">Mapa de Ativos</button>
         <button class="pill-tab ${contabTab==='relatoriosdiv'?'active':''}" onclick="contabTab='relatoriosdiv';navigate('contabilidade')">Relatórios Diversos</button>
         <button class="pill-tab ${contabTab==='folha'?'active':''}" onclick="contabTab='folha';navigate('contabilidade')">Folha de Salários</button>
-        <button class="pill-tab ${contabTab==='requisicoes'?'active':''}" onclick="contabTab='requisicoes';navigate('contabilidade')">Requisições</button>
       </div>
-      ${!['parcelamentos','pettycash','ativos','relatoriosdiv','folha','requisicoes'].includes(contabTab)? `<input type="month" value="${contabMonth}" style="padding:8px 10px;border:1px solid var(--line);border-radius:7px;" onchange="contabMonth=this.value;navigate('contabilidade')">`:''}
+      ${!['parcelamentos','pettycash','ativos','relatoriosdiv','folha'].includes(contabTab)? `<input type="month" value="${contabMonth}" style="padding:8px 10px;border:1px solid var(--line);border-radius:7px;" onchange="contabMonth=this.value;navigate('contabilidade')">`:''}
     </div>
     <div id="contab-body"></div>
     <p style="font-size:11px;color:var(--ink-soft);margin-top:18px;">Estes mapas são um apoio de gestão simplificado, gerado automaticamente a partir das vendas, despesas e estoque registados no sistema. Não substituem a contabilidade organizada exigida por lei nem a validação de um contabilista certificado.</p>
@@ -4297,7 +4502,6 @@ RENDERERS.contabilidade = function(el){
   else if(contabTab==='ativos') renderAtivos(body);
   else if(contabTab==='relatoriosdiv') renderRelatoriosDiversos(body);
   else if(contabTab==='folha') renderFolhaSalarios(body);
-  else if(contabTab==='requisicoes') renderRequisicoes(body);
   else renderDespesas(body, monthExpenses);
 };
 function monthMovementByMethod(monthStr){
@@ -5142,36 +5346,14 @@ function printFolhaSalarios(){
 }
 
 /* =========================================================================
-   REQUISIÇÕES INTERNAS DE FUNDOS — pedido (quem, quanto, para quê), com
-   aprovação/rejeição pelo administrador. Nota: como "Contabilidade" só está
-   acessível a quem tem perfil Administrador, por agora é o próprio admin
-   quem regista o pedido (ex.: feito verbalmente pela Yassira) e decide —
-   dar a cada funcionária acesso direto para submeter o seu próprio pedido
-   exigiria abrir uma página fora deste módulo, não incluído nesta ronda.
+   REQUISIÇÕES INTERNAS DE FUNDOS (modelo antigo, simples: quem/quanto/para
+   quê, aprovação binária pelo admin). Substituído pelo módulo de Requisições
+   completo abaixo (departamentos, linhas de produtos/serviços, fluxo de
+   aprovação em várias etapas, impressão A5). As funções abaixo e os dados em
+   DB.fundRequests ficam intactos (histórico), mas já não têm uma página
+   própria — qualquer registo antigo aparece, só para consulta, no fundo da
+   nova página de Requisições.
    ========================================================================= */
-function renderRequisicoes(el){
-  const reqs = [...DB.fundRequests].sort((a,b)=>(b.date+b.id).localeCompare(a.date+a.id));
-  const pendentes = reqs.filter(r=>r.status==='Pendente').length;
-  el.innerHTML = `
-    <div class="section-head"><h3 style="margin:0;font-size:14px;">Requisições de fundos${pendentes?` <span class="tag tag-warn">${pendentes} pendente(s)</span>`:''}</h3><div class="actions"><button class="btn btn-bronze" onclick="openFundRequestModal()">${ic('plus',14)} Nova requisição</button></div></div>
-    <div class="table-wrap">
-      <table><thead><tr><th>Data</th><th>Requisitado por</th><th>Valor</th><th>Motivo</th><th>Estado</th><th></th></tr></thead>
-      <tbody>
-        ${reqs.map(r=>`<tr>
-          <td>${fmtDate(r.date)}</td>
-          <td>${r.requestedBy}</td>
-          <td><strong>${fmt(r.amount)}</strong></td>
-          <td>${r.reason}</td>
-          <td>${r.status==='Pendente'?'<span class="tag tag-warn">Pendente</span>':r.status==='Aprovada'?`<span class="tag tag-good">Aprovada por ${r.decidedBy}</span>`:`<span class="tag tag-bad">Rejeitada por ${r.decidedBy}</span>`}</td>
-          <td style="white-space:nowrap;">
-            ${r.status==='Pendente'?`<button class="btn btn-sm" onclick="decideFundRequest('${r.id}','Aprovada')">Aprovar</button><button class="btn btn-sm btn-danger" onclick="decideFundRequest('${r.id}','Rejeitada')">Rejeitar</button>`:''}
-            <button class="btn btn-sm btn-danger" onclick="deleteFundRequest('${r.id}')">${ic('trash',13)}</button>
-          </td>
-        </tr>`).join('') || `<tr class="empty-row"><td colspan="6">Sem requisições registadas.</td></tr>`}
-      </tbody></table>
-    </div>
-  `;
-}
 function openFundRequestModal(){
   openModal('Nova requisição de fundos', `
     <div class="field"><label>Requisitado por</label><input id="f-req-by" placeholder="Ex: Yassira / Generosa"></div>
@@ -5206,6 +5388,362 @@ function deleteFundRequest(id){
     DB.fundRequests = DB.fundRequests.filter(r=>r.id!==id);
     save(); toast('Requisição eliminada.','bad'); navigate('contabilidade');
   });
+}
+
+/* =========================================================================
+   REQUISIÇÕES — módulo completo de requisição interna de produtos, materiais
+   e serviços por departamento, com linhas de itens, fornecedor, justificação
+   e um fluxo de aprovação em várias etapas (com histórico de quem fez o quê
+   e quando). Acessível a todos os perfis — cada um pode criar e submeter a
+   sua própria requisição; só o Administrador verifica/aprova/rejeita/marca
+   como executada, à semelhança do que já acontece noutras aprovações do
+   sistema (ex.: eliminação de vendas).
+   ========================================================================= */
+const REQ_DEPARTAMENTOS = ['Administração','Clínica / Estética','Limpeza','Contabilidade','Outro'];
+// Ordem do fluxo (só para referência/visualização — a transição real é feita
+// pelas ações da tabela, não por uma simples troca de "próximo estado").
+const REQ_STATUS_FLOW = ['Em elaboração','Submetida','Em verificação','Aprovada','Executada'];
+const REQ_STATUS_TAG = {'Em elaboração':'tag-neutral','Submetida':'tag-warn','Em verificação':'tag-warn','Aprovada':'tag-good','Rejeitada':'tag-bad','Executada':'tag-good','Cancelada':'tag-bad'};
+let editRequisicaoItems = [];
+let reqFilterStatus = 'Todas';
+let reqFilterDept = 'Todos';
+let reqSearch = '';
+function requisicaoTotal(req){ return (req.itens||[]).reduce((a,i)=>a+(Number(i.quantidade)||0)*(Number(i.precoUnitario)||0),0); }
+function requisicaoNumFmt(n){ return 'REQ-'+String(n).padStart(5,'0'); }
+function isOwnRequisicao(r){ return session && r.criadoPor===session.name; }
+function renderRequisicoes(el){
+  let reqs = [...DB.requisicoes];
+  if(reqFilterStatus!=='Todas') reqs = reqs.filter(r=>r.status===reqFilterStatus);
+  if(reqFilterDept!=='Todos') reqs = reqs.filter(r=>r.departamento===reqFilterDept);
+  if(reqSearch.trim()){
+    const q = normText(reqSearch);
+    reqs = reqs.filter(r=> normText(requisicaoNumFmt(r.numero)).includes(q) || normText(r.requisitante).includes(q) || normText(r.fornecedorNome||'').includes(q) || normText(r.justificacao||'').includes(q));
+  }
+  reqs.sort((a,b)=>(b.numero||0)-(a.numero||0));
+  const pendentesDecisao = DB.requisicoes.filter(r=>['Submetida','Em verificação'].includes(r.status)).length;
+  const thisMonth = today().slice(0,7);
+  const aprovadasMes = DB.requisicoes.filter(r=>['Aprovada','Executada'].includes(r.status) && (r.historico||[]).some(h=>h.status==='Aprovada' && h.em.slice(0,7)===thisMonth));
+  const valorAprovadoMes = aprovadasMes.reduce((a,r)=>a+requisicaoTotal(r),0);
+  el.innerHTML = `
+    <div class="section-head"><h3 style="margin:0;font-size:14px;">Requisições${pendentesDecisao?` <span class="tag tag-warn">${pendentesDecisao} por decidir</span>`:''}</h3><div class="actions"><button class="btn btn-bronze" onclick="openRequisicaoModal()">${ic('plus',14)} Nova requisição</button></div></div>
+    <div class="grid-kpi" style="margin-bottom:14px;">
+      <div class="kpi-card"><div class="label">Por decidir (verificar/aprovar)</div><div class="value">${pendentesDecisao}</div></div>
+      <div class="kpi-card"><div class="label">Aprovadas este mês</div><div class="value">${aprovadasMes.length}</div></div>
+      <div class="kpi-card"><div class="label">Valor aprovado este mês</div><div class="value">${fmt(valorAprovadoMes)}</div></div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+      <select style="padding:7px 9px;border:1px solid var(--line);border-radius:7px;" onchange="reqFilterStatus=this.value;navigate('requisicoes')">
+        <option ${reqFilterStatus==='Todas'?'selected':''} value="Todas">Todos os estados</option>
+        ${[...REQ_STATUS_FLOW,'Rejeitada','Cancelada'].map(s=>`<option value="${s}" ${reqFilterStatus===s?'selected':''}>${s}</option>`).join('')}
+      </select>
+      <select style="padding:7px 9px;border:1px solid var(--line);border-radius:7px;" onchange="reqFilterDept=this.value;navigate('requisicoes')">
+        <option ${reqFilterDept==='Todos'?'selected':''} value="Todos">Todos os departamentos</option>
+        ${REQ_DEPARTAMENTOS.map(d=>`<option ${reqFilterDept===d?'selected':''}>${d}</option>`).join('')}
+      </select>
+      ${searchBoxHTML('req-search', reqSearch, 'Pesquisar Nº, requisitante, fornecedor...', 'reqSearch', 'requisicoes')}
+    </div>
+    <div class="table-wrap">
+      <table><thead><tr><th>Nº</th><th>Data</th><th>Departamento</th><th>Requisitante</th><th>Fornecedor</th><th>Valor</th><th>Estado</th><th></th></tr></thead>
+      <tbody>
+        ${reqs.map(r=>`<tr>
+          <td>${requisicaoNumFmt(r.numero)}</td>
+          <td>${fmtDate(r.data)}</td>
+          <td>${r.departamento}</td>
+          <td>${r.requisitante}</td>
+          <td>${r.fornecedorNome||'—'}</td>
+          <td><strong>${fmt(requisicaoTotal(r))}</strong></td>
+          <td><span class="tag ${REQ_STATUS_TAG[r.status]||'tag-neutral'}">${r.status}</span></td>
+          <td style="white-space:nowrap;">
+            <button class="btn btn-sm" onclick="openRequisicaoViewModal('${r.id}')">Ver</button>
+            ${requisicaoActionsHTML(r)}
+          </td>
+        </tr>`).join('') || `<tr class="empty-row"><td colspan="8">Sem requisições registadas.</td></tr>`}
+      </tbody></table>
+    </div>
+    ${legacyFundRequestsHTML()}
+  `;
+}
+// Botões de ação por linha — varia conforme o estado atual e se é o próprio
+// administrador ou o autor da requisição a ver a lista.
+function requisicaoActionsHTML(r){
+  const admin = isAdmin();
+  const own = isOwnRequisicao(r);
+  let btns = '';
+  if(r.status==='Em elaboração'){
+    if(own||admin) btns += `<button class="btn btn-sm" onclick="openRequisicaoModal('${r.id}')">Editar</button>`;
+    if(own||admin) btns += `<button class="btn btn-sm btn-primary" onclick="transitionRequisicao('${r.id}','Submetida')">Submeter</button>`;
+  }
+  if(r.status==='Submetida' && admin) btns += `<button class="btn btn-sm" onclick="transitionRequisicao('${r.id}','Em verificação')">Verificar</button>`;
+  if(r.status==='Em verificação' && admin){
+    btns += `<button class="btn btn-sm" onclick="transitionRequisicao('${r.id}','Aprovada')">Aprovar</button>`;
+    btns += `<button class="btn btn-sm btn-danger" onclick="openRequisicaoReasonModal('${r.id}','Rejeitada')">Rejeitar</button>`;
+  }
+  if(r.status==='Aprovada' && admin) btns += `<button class="btn btn-sm" onclick="transitionRequisicao('${r.id}','Executada')">Marcar executada</button>`;
+  if(!['Executada','Cancelada','Rejeitada'].includes(r.status) && (own||admin)) btns += `<button class="btn btn-sm btn-danger" onclick="openRequisicaoReasonModal('${r.id}','Cancelada')">Cancelar</button>`;
+  if(admin) btns += `<button class="btn btn-sm" onclick="printRequisicao('${r.id}')" title="Imprimir (A5)">Imprimir</button>`;
+  if(admin) btns += `<button class="btn btn-sm btn-danger" onclick="deleteRequisicao('${r.id}')" title="Eliminar">${ic('trash',13)}</button>`;
+  return btns;
+}
+function legacyFundRequestsHTML(){
+  if(!DB.fundRequests || !DB.fundRequests.length) return '';
+  const reqs = [...DB.fundRequests].sort((a,b)=>(b.date+b.id).localeCompare(a.date+a.id));
+  return `
+    <div style="margin-top:22px;">
+      <h4 style="font-size:12.5px;color:var(--ink-soft);margin-bottom:8px;">Pedidos de fundos antigos (modelo simples, anterior a este módulo) — só consulta</h4>
+      <div class="table-wrap">
+        <table><thead><tr><th>Data</th><th>Requisitado por</th><th>Valor</th><th>Motivo</th><th>Estado</th></tr></thead>
+        <tbody>
+          ${reqs.map(r=>`<tr>
+            <td>${fmtDate(r.date)}</td><td>${r.requestedBy}</td><td>${fmt(r.amount)}</td><td>${r.reason}</td>
+            <td>${r.status==='Pendente'?'<span class="tag tag-warn">Pendente</span>':r.status==='Aprovada'?`<span class="tag tag-good">Aprovada</span>`:`<span class="tag tag-bad">Rejeitada</span>`}</td>
+          </tr>`).join('')}
+        </tbody></table>
+      </div>
+    </div>`;
+}
+function openRequisicaoModal(id){
+  const r = id ? DB.requisicoes.find(x=>x.id===id) : null;
+  if(r && r.status!=='Em elaboração'){ toast('Só é possível editar uma requisição em elaboração.','bad'); return; }
+  editRequisicaoItems = r ? (r.itens||[]).map(i=>({...i})) : [];
+  openModal(r?'Editar requisição '+requisicaoNumFmt(r.numero):'Nova requisição', `
+    <div class="field-row cols-2">
+      <div class="field"><label>Departamento</label><select id="rf-dept">${REQ_DEPARTAMENTOS.map(d=>`<option ${r&&r.departamento===d?'selected':''}>${d}</option>`).join('')}</select></div>
+      <div class="field"><label>Requisitante</label><input id="rf-by" value="${r?r.requisitante:(session?session.name:'')}" placeholder="Nome de quem está a requisitar"></div>
+    </div>
+    <div class="field-row cols-2">
+      <div class="field"><label>Fornecedor (opcional)</label><input id="rf-supplier" value="${r?r.fornecedorNome||'':''}" placeholder="Nome do fornecedor"></div>
+      <div class="field"><label>NUIT do fornecedor</label><input id="rf-supplier-nuit" value="${r?r.fornecedorNuit||'':''}"></div>
+    </div>
+    <div class="field"><label>Justificação</label><textarea id="rf-reason" rows="2" placeholder="Para que se destina esta requisição">${r?r.justificacao||'':''}</textarea></div>
+    <div class="field" style="margin-bottom:8px;">
+      <label>Itens (produtos/materiais/serviços requisitados)</label>
+      <div id="req-items-list" style="margin-bottom:8px;"></div>
+      <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:6px;align-items:end;">
+        <div><label style="font-size:10.5px;">Descrição</label><input id="ri-desc" placeholder="Ex: Detergente multiuso"></div>
+        <div><label style="font-size:10.5px;">Unidade</label><input id="ri-unit" placeholder="un / L / kg"></div>
+        <div><label style="font-size:10.5px;">Quantidade</label><input type="number" id="ri-qty" value="1" min="0.01" step="0.01"></div>
+        <div><label style="font-size:10.5px;">Preço unit.</label><input type="number" id="ri-price" value="0" min="0" step="0.01"></div>
+        <button type="button" class="btn btn-sm" onclick="addRequisicaoItem()">${ic('plus',13)}</button>
+      </div>
+    </div>
+  `, `
+    ${r? `<button class="btn btn-danger" onclick="deleteRequisicao('${r.id}');closeModal();">Eliminar</button>`:''}
+    <button class="btn" onclick="closeModal()">Cancelar</button>
+    <button class="btn btn-primary" onclick="saveRequisicao(${r?`'${r.id}'`:'null'})">Guardar</button>
+  `);
+  renderRequisicaoItems();
+}
+function renderRequisicaoItems(){
+  const el = document.getElementById('req-items-list');
+  if(!el) return;
+  const total = editRequisicaoItems.reduce((a,i)=>a+(Number(i.quantidade)||0)*(Number(i.precoUnitario)||0),0);
+  el.innerHTML = (editRequisicaoItems.length ? editRequisicaoItems.map((i,idx)=>`
+    <div class="cart-line">
+      <div style="flex:1;">
+        <div style="font-weight:700;">${i.descricao}</div>
+        <div style="color:var(--ink-soft);font-size:11px;">${i.quantidade} ${i.unidade||''} × ${fmt(i.precoUnitario)}</div>
+      </div>
+      <div style="text-align:right;">
+        <div><strong>${fmt(i.quantidade*i.precoUnitario)}</strong></div>
+        <button class="btn btn-sm btn-danger" style="margin-top:4px;" onclick="removeRequisicaoItem(${idx})">Remover</button>
+      </div>
+    </div>`).join('') : `<p style="font-size:11.5px;color:var(--ink-soft);">Nenhum item adicionado.</p>`)
+    + `<div style="text-align:right;font-weight:700;margin-top:6px;font-size:13px;">Total: ${fmt(total)}</div>`;
+}
+function addRequisicaoItem(){
+  const desc = document.getElementById('ri-desc').value.trim();
+  const unit = document.getElementById('ri-unit').value.trim();
+  const qty = Number(document.getElementById('ri-qty').value);
+  const price = Number(document.getElementById('ri-price').value);
+  if(!desc){ toast('Indique a descrição do item.','bad'); return; }
+  if(!qty || qty<=0){ toast('Indique uma quantidade válida.','bad'); return; }
+  editRequisicaoItems.push({id:uid(), descricao:desc, unidade:unit, quantidade:qty, precoUnitario:price||0});
+  document.getElementById('ri-desc').value=''; document.getElementById('ri-unit').value=''; document.getElementById('ri-qty').value=1; document.getElementById('ri-price').value=0;
+  renderRequisicaoItems();
+}
+function removeRequisicaoItem(idx){ editRequisicaoItems.splice(idx,1); renderRequisicaoItems(); }
+function saveRequisicao(id){
+  const requisitante = document.getElementById('rf-by').value.trim();
+  if(!requisitante){ toast('Indique o nome do requisitante.','bad'); return; }
+  if(!editRequisicaoItems.length){ toast('Adicione pelo menos um item à requisição.','bad'); return; }
+  const data = {
+    departamento: document.getElementById('rf-dept').value,
+    requisitante,
+    fornecedorNome: document.getElementById('rf-supplier').value.trim(),
+    fornecedorNuit: document.getElementById('rf-supplier-nuit').value.trim(),
+    justificacao: document.getElementById('rf-reason').value.trim(),
+    itens: editRequisicaoItems.map(i=>({...i})),
+  };
+  if(id){
+    Object.assign(DB.requisicoes.find(r=>r.id===id), data);
+    toast('Requisição atualizada.');
+  } else {
+    const numero = DB.settings.nextRequisicao;
+    DB.settings.nextRequisicao++;
+    DB.requisicoes.push({
+      id:uid(), numero, data:today(), status:'Em elaboração',
+      criadoPor: session?session.name:'—', criadoEm: new Date().toISOString(),
+      historico: [{id:uid(), status:'Em elaboração', por:session?session.name:'—', em:new Date().toISOString(), observacoes:''}],
+      ...data,
+    });
+    toast('Requisição '+requisicaoNumFmt(numero)+' criada.');
+  }
+  save(); closeModal(); navigate('requisicoes');
+}
+// Transição de estado genérica — regista sempre quem, quando e (quando
+// aplicável) porquê, para dar origem a um histórico auditável completo.
+function transitionRequisicao(id, newStatus, observacoes){
+  const r = DB.requisicoes.find(x=>x.id===id);
+  if(!r) return;
+  r.status = newStatus;
+  if(!r.historico) r.historico = [];
+  r.historico.push({id:uid(), status:newStatus, por:session?session.name:'—', em:new Date().toISOString(), observacoes:observacoes||''});
+  save(); closeModal(); toast('Requisição '+requisicaoNumFmt(r.numero)+' — '+newStatus.toLowerCase()+'.'); navigate('requisicoes');
+}
+function openRequisicaoReasonModal(id, newStatus){
+  const r = DB.requisicoes.find(x=>x.id===id);
+  if(!r) return;
+  const label = newStatus==='Rejeitada' ? 'Rejeitar' : 'Cancelar';
+  openModal(label+' requisição '+requisicaoNumFmt(r.numero), `
+    <p style="font-size:12.5px;color:var(--ink-soft);margin-top:0;">${r.requisitante} — ${r.departamento} — <strong>${fmt(requisicaoTotal(r))}</strong></p>
+    <div class="field" style="margin-bottom:0;"><label>Motivo (obrigatório)</label><textarea id="req-reason-input" rows="2"></textarea></div>
+  `, `<button class="btn" onclick="closeModal()">Voltar</button><button class="btn btn-danger" onclick="confirmRequisicaoReason('${id}','${newStatus}')">${label}</button>`);
+}
+function confirmRequisicaoReason(id, newStatus){
+  const input = document.getElementById('req-reason-input');
+  const reason = input ? input.value.trim() : '';
+  if(!reason){ toast('Indique o motivo.','bad'); return; }
+  transitionRequisicao(id, newStatus, reason);
+}
+function openRequisicaoViewModal(id){
+  const r = DB.requisicoes.find(x=>x.id===id);
+  if(!r) return;
+  openModal(requisicaoNumFmt(r.numero)+' — '+r.departamento, `
+    <p style="font-size:12.5px;"><strong>Requisitante:</strong> ${r.requisitante} · <strong>Data:</strong> ${fmtDate(r.data)}</p>
+    ${r.fornecedorNome? `<p style="font-size:12.5px;"><strong>Fornecedor:</strong> ${r.fornecedorNome}${r.fornecedorNuit?' (NUIT '+r.fornecedorNuit+')':''}</p>`:''}
+    ${r.justificacao? `<p style="font-size:12.5px;"><strong>Justificação:</strong> ${r.justificacao}</p>`:''}
+    <div class="table-wrap" style="margin:10px 0;">
+      <table><thead><tr><th>Item</th><th>Qtd</th><th>Preço unit.</th><th>Total</th></tr></thead>
+      <tbody>${(r.itens||[]).map(i=>`<tr><td>${i.descricao}</td><td>${i.quantidade} ${i.unidade||''}</td><td>${fmt(i.precoUnitario)}</td><td>${fmt(i.quantidade*i.precoUnitario)}</td></tr>`).join('')}</tbody></table>
+    </div>
+    <p style="text-align:right;font-weight:700;">Total: ${fmt(requisicaoTotal(r))}</p>
+    <h4 style="font-size:12px;margin:14px 0 6px;">Histórico</h4>
+    <div style="font-size:11.5px;color:var(--ink-soft);">
+      ${(r.historico||[]).map(h=>`<div style="padding:4px 0;border-bottom:1px solid var(--line);"><strong>${h.status}</strong> por ${h.por} em ${fmtDateLong(h.em.slice(0,10))} ${h.em.slice(11,16)}${h.observacoes?' — '+h.observacoes:''}</div>`).join('')}
+    </div>
+  `, `<button class="btn" onclick="closeModal()">Fechar</button><button class="btn btn-primary" onclick="printRequisicao('${r.id}')">Imprimir</button>`);
+}
+function deleteRequisicao(id){
+  confirmAction('Eliminar esta requisição? Esta ação não pode ser desfeita.', ()=>{
+    recordDeletion('requisicoes', id);
+    DB.requisicoes = DB.requisicoes.filter(r=>r.id!==id);
+    save(); closeModal(); toast('Requisição eliminada.','bad'); navigate('requisicoes');
+  });
+}
+// Impressão em A5 — formato pedido para a requisição em papel, a anexar ao
+// processo de compra/pagamento.
+function printRequisicao(id){
+  const r = DB.requisicoes.find(x=>x.id===id);
+  if(!r) return;
+  let body = `
+    <p style="font-size:11px;"><strong>Nº:</strong> ${requisicaoNumFmt(r.numero)} &nbsp; <strong>Data:</strong> ${fmtDate(r.data)} &nbsp; <strong>Departamento:</strong> ${r.departamento}</p>
+    <p style="font-size:11px;"><strong>Requisitante:</strong> ${r.requisitante}</p>
+    ${r.fornecedorNome? `<p style="font-size:11px;"><strong>Fornecedor:</strong> ${r.fornecedorNome}${r.fornecedorNuit?' — NUIT '+r.fornecedorNuit:''}</p>`:''}
+    ${r.justificacao? `<p style="font-size:11px;"><strong>Justificação:</strong> ${r.justificacao}</p>`:''}
+    <table style="width:100%;font-size:10.5px;border-collapse:collapse;margin-top:8px;">
+      <thead><tr style="border-bottom:1px solid #333;"><th style="text-align:left;padding:3px;">Descrição</th><th style="text-align:right;padding:3px;">Qtd</th><th style="text-align:right;padding:3px;">Preço unit.</th><th style="text-align:right;padding:3px;">Total</th></tr></thead>
+      <tbody>${(r.itens||[]).map(i=>`<tr><td style="padding:3px;">${i.descricao}</td><td style="text-align:right;padding:3px;">${i.quantidade} ${i.unidade||''}</td><td style="text-align:right;padding:3px;">${fmt(i.precoUnitario)}</td><td style="text-align:right;padding:3px;">${fmt(i.quantidade*i.precoUnitario)}</td></tr>`).join('')}</tbody>
+    </table>
+    <p style="text-align:right;font-weight:700;font-size:12px;margin-top:6px;">Total: ${fmt(requisicaoTotal(r))}</p>
+    <p style="font-size:10.5px;margin-top:14px;"><strong>Estado atual:</strong> ${r.status}</p>
+    <div style="margin-top:28px;display:flex;justify-content:space-between;font-size:10.5px;">
+      <div>Requisitante: ________________________</div>
+      <div>Aprovado por: ________________________</div>
+    </div>
+  `;
+  const win = window.open('', '_blank');
+  win.document.write(`<html><head><title>${requisicaoNumFmt(r.numero)}</title><style>@page{size:A5;margin:12mm;}</style></head><body style="font-family:sans-serif;padding:10px;">${printDocHeader('REQUISIÇÃO INTERNA', requisicaoNumFmt(r.numero))}${body}${printDocFooter()}</body></html>`);
+  win.document.close(); win.focus(); win.print();
+}
+RENDERERS.requisicoes = function(el){ renderRequisicoes(el); };
+
+/* =========================================================================
+   PAGAMENTOS ADIANTADOS (sinal) — generalizado para qualquer serviço ou
+   produto, não só encomendas (que já tinham o seu próprio sinal, inalterado
+   — ver `checkoutDepositContext`/`convertOrderToSale`). Um pagamento
+   adiantado criado aqui entra logo no caixa como entrada ("PAGAMENTO
+   ADIANTADO – cliente – descrição") e fica "em aberto" até ser aplicado,
+   uma única vez, a uma venda no POS (ver `applyAdvancePayment` em Vendas) —
+   nunca pode ser cobrado duas vezes ao cliente.
+   ========================================================================= */
+function advancePaymentNumFmt(n){ return 'PA-'+String(n).padStart(5,'0'); }
+function clientAdvances(clientId){ return DB.advancePayments.filter(ap=>ap.clientId===clientId); }
+// Modal de registo — appointmentId é opcional: quando vem de um agendamento
+// (botão "Sinal" no painel), pré-preenche cliente/descrição/valor a partir
+// do serviço marcado.
+function openAdvancePaymentModal(appointmentId){
+  const appt = appointmentId ? DB.appointments.find(a=>a.id===appointmentId) : null;
+  const svc = appt ? serviceById(appt.serviceId) : null;
+  const clientOpts = [...DB.clients].sort((a,b)=>a.name.localeCompare(b.name,'pt')).map(c=>`<option value="${c.id}" ${appt&&appt.clientId===c.id?'selected':''}>${c.name}</option>`).join('');
+  openModal('Registar pagamento adiantado', `
+    <div class="field"><label>Cliente</label><select id="ap-client"><option value="">—</option>${clientOpts}</select></div>
+    <div class="field"><label>Descrição (o que está a ser pago)</label><input id="ap-desc" value="${appt?('Sinal — '+(svc?svc.name:'serviço')+' ('+agendamentoNumFmt(appt.numero)+')'):''}" placeholder="Ex: Sinal para Depilação a Laser"></div>
+    <div class="field-row cols-2">
+      <div class="field"><label>Valor total do serviço/produto</label><input type="number" id="ap-total" value="${svc?(svc.type==='pacote'?svc.packagePrice:svc.price):0}" min="0" step="0.01"></div>
+      <div class="field"><label>Valor pago agora (adiantado)</label><input type="number" id="ap-paid" value="0" min="0" step="0.01"></div>
+    </div>
+    <div class="field"><label>Forma de pagamento</label><select id="ap-method">${IMMEDIATE_METHODS.map(m=>`<option>${m}</option>`).join('')}</select></div>
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="saveAdvancePayment(${appt?`'${appt.id}'`:'null'})">Registar e lançar no caixa</button>`);
+}
+function saveAdvancePayment(appointmentId){
+  const clientId = document.getElementById('ap-client').value;
+  const descricao = document.getElementById('ap-desc').value.trim();
+  const valorTotal = Number(document.getElementById('ap-total').value)||0;
+  const valorPago = Number(document.getElementById('ap-paid').value)||0;
+  const method = document.getElementById('ap-method').value;
+  if(!clientId){ toast('Selecione o cliente.','bad'); return; }
+  if(!descricao){ toast('Indique a descrição.','bad'); return; }
+  if(valorPago<=0){ toast('Indique o valor pago adiantado.','bad'); return; }
+  const numero = DB.settings.nextAdiantamento;
+  DB.settings.nextAdiantamento++;
+  const ap = {
+    id:uid(), numero, clientId, descricao, valorTotal, valorPago, method,
+    refType: appointmentId?'agendamento':'outro', refId: appointmentId||null,
+    date:today(), createdBy: session?session.name:'', status:'Aberto',
+    liquidadoVendaId:null, liquidadoEm:null,
+  };
+  DB.advancePayments.push(ap);
+  const openSession = DB.cashSessions.find(c=>c.status==='aberto');
+  DB.cashMovements.push({id:uid(), date:today(), time:nowTime(), type:'sinal', method, amount:valorPago, cashSessionId:openSession?openSession.id:null, relatedOrderId:null, relatedClientId:clientId, description:`PAGAMENTO ADIANTADO – ${clientName(clientId)} – ${descricao}`, createdBy:session?session.name:''});
+  save(); closeModal();
+  toast(advancePaymentNumFmt(numero)+' registado'+(openSession?' — refletido no caixa de hoje.':' (sem caixa aberto, não entrou em nenhuma sessão).'));
+  printAdvancePayment(ap.id);
+  navigate(currentPage);
+}
+function cancelAdvancePayment(id){
+  confirmAction('Cancelar este pagamento adiantado? (o valor já lançado no caixa não é removido automaticamente — se necessário, registe uma saída manual em Contabilidade).', ()=>{
+    const ap = DB.advancePayments.find(x=>x.id===id); if(!ap) return;
+    ap.status='Cancelado';
+    save(); toast('Pagamento adiantado cancelado.','bad'); navigate(currentPage);
+  });
+}
+function printAdvancePayment(id){
+  const ap = DB.advancePayments.find(x=>x.id===id);
+  if(!ap) return;
+  const body = `
+    <p style="font-size:11px;"><strong>Nº:</strong> ${advancePaymentNumFmt(ap.numero)} &nbsp; <strong>Data:</strong> ${fmtDate(ap.date)}</p>
+    <p style="font-size:11px;"><strong>Cliente:</strong> ${clientName(ap.clientId)}</p>
+    <p style="font-size:11px;"><strong>Descrição:</strong> ${ap.descricao}</p>
+    <table style="width:100%;font-size:11px;margin-top:8px;">
+      <tr><td>Valor total do serviço/produto</td><td style="text-align:right;">${fmt(ap.valorTotal)}</td></tr>
+      <tr><td><strong>Valor pago antecipadamente (${ap.method})</strong></td><td style="text-align:right;"><strong>${fmt(ap.valorPago)}</strong></td></tr>
+      <tr><td>Saldo por pagar</td><td style="text-align:right;">${fmt(Math.max(0,ap.valorTotal-ap.valorPago))}</td></tr>
+    </table>
+    <p style="font-size:10.5px;margin-top:14px;color:#555;">Este valor será deduzido automaticamente do total a pagar quando o cliente regressar para usufruir do serviço ou levantar o produto. Não volte a cobrar este valor.</p>
+  `;
+  const win = window.open('', '_blank');
+  win.document.write(`<html><head><title>${advancePaymentNumFmt(ap.numero)}</title></head><body style="font-family:sans-serif;padding:10px;">${printDocHeader('PAGAMENTO ADIANTADO', advancePaymentNumFmt(ap.numero))}${body}${printDocFooter()}</body></html>`);
+  win.document.close(); win.focus(); win.print();
 }
 
 function printDocHeader(title, subtitle){

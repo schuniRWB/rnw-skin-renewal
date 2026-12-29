@@ -4775,12 +4775,26 @@ function creditoTableHTML(rows, fromVendas){
       </tbody></table>
     </div>`;
 }
-function renderParcelamentos(el){
+// Pesquisa por nome do cliente OU por produto/serviço da venda — partilhada entre o
+// separador Parcelamentos (Contabilidade) e o modal "Vendas a Crédito" (Vendas).
+let creditoSearch = '';
+function creditoFilteredRows(){
   const rows = creditoRows();
+  const q = normText(creditoSearch);
+  if(!q) return rows;
+  return rows.filter(({sale})=>{
+    const cName = sale.clientId? clientName(sale.clientId) : 'Cliente avulso';
+    const itemsMatch = (sale.items||[]).some(i=>normText(i.name).includes(q));
+    return normText(cName).includes(q) || itemsMatch;
+  });
+}
+function renderParcelamentos(el){
+  const rows = creditoFilteredRows();
   const pendingTotal = rows.filter(r=>r.inst.status==='pendente').reduce((a,r)=>a+r.inst.amount,0);
   const overdueCount = rows.filter(r=>r.inst.status==='pendente' && r.inst.dueDate<today()).length;
   const creditPending = rows.filter(r=>r.isCredit && r.inst.status==='pendente').reduce((a,r)=>a+r.inst.amount,0);
   el.innerHTML = `
+    <div style="margin-bottom:10px;">${searchBoxHTML('credito-search-input-tab', creditoSearch, 'Pesquisar por cliente ou produto/serviço...', 'creditoSearch', 'contabilidade')}</div>
     <div class="grid-kpi">
       <div class="kpi-card"><div class="label">Total pendente</div><div class="value">${fmt(pendingTotal)}</div></div>
       <div class="kpi-card"><div class="label">Em atraso</div><div class="value" style="color:${overdueCount?'var(--bad)':'var(--ink)'}">${overdueCount}</div></div>
@@ -4791,19 +4805,33 @@ function renderParcelamentos(el){
 }
 // Painel "Vendas a Crédito" acessível a partir de Vendas, para todos os papéis —
 // mostra exatamente os mesmos dados do separador de Contabilidade, mas num modal
-// aberto no balcão, sem exigir acesso de Administrador.
-function openVendasCreditoModal(){
-  const rows = creditoRows();
+// aberto no balcão, sem exigir acesso de Administrador. A pesquisa atualiza só a sua
+// própria "caixinha" (#credito-results), sem reconstruir o modal inteiro, para a
+// caixa de pesquisa nunca perder o foco a meio da escrita.
+function creditoResultsHTML(fromVendas){
+  const rows = creditoFilteredRows();
   const pending = rows.filter(r=>r.inst.status==='pendente');
   const pendingTotal = pending.reduce((a,r)=>a+r.inst.amount,0);
   const overdueCount = pending.filter(r=>r.inst.dueDate<today()).length;
-  openModal('Vendas a Crédito', `
-    <p style="font-size:12px;color:var(--ink-soft);margin-top:0;">Parcelas em falta, vendas a crédito e saldos de Super Cliente ainda por receber.</p>
+  return `
     <div class="grid-kpi" style="margin-bottom:12px;">
       <div class="kpi-card"><div class="label">Total pendente</div><div class="value">${fmt(pendingTotal)}</div></div>
       <div class="kpi-card"><div class="label">Em atraso</div><div class="value" style="color:${overdueCount?'var(--bad)':'var(--ink)'}">${overdueCount}</div></div>
     </div>
-    ${creditoTableHTML(rows, true)}
+    ${creditoTableHTML(rows, fromVendas)}
+  `;
+}
+function onCreditoSearchInput(v, fromVendas){
+  creditoSearch = v;
+  const results = document.getElementById('credito-results');
+  if(results) results.innerHTML = creditoResultsHTML(fromVendas);
+}
+function openVendasCreditoModal(){
+  creditoSearch = '';
+  openModal('Vendas a Crédito', `
+    <p style="font-size:12px;color:var(--ink-soft);margin-top:0;">Parcelas em falta, vendas a crédito e saldos de Super Cliente ainda por receber.</p>
+    <div class="search-box" style="width:100%;max-width:none;margin-bottom:10px;">${ic('search',14)}<input id="credito-search-input" value="" placeholder="Pesquisar por nome do cliente ou produto/serviço..." oninput="onCreditoSearchInput(this.value, true)" autocomplete="off"></div>
+    <div id="credito-results">${creditoResultsHTML(true)}</div>
   `, `<button class="btn" onclick="closeModal()">Fechar</button>`, true);
 }
 function markInstallmentPaid(saleId, instId, fromVendas){

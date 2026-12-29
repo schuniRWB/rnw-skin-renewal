@@ -1548,6 +1548,21 @@ function saleMethodLabel(sale){
   if(p.length===1) return p[0].method;
   return 'Pagamento misto ('+p.map(x=>x.method).join(' + ')+')';
 }
+// Mostra, numa venda a crédito/parcelada/de Super Cliente, se já está toda liquidada
+// ou quanto ainda falta receber — para que a lista de Vendas reflita visualmente
+// quando um crédito em aberto passa a estar efetivamente pago (sem precisar de ir
+// a "Vendas a Crédito" para saber).
+function saleCreditStatusTag(sale){
+  const CREDIT_METHODS = ['Pagamento Parcelado','Venda a Crédito','Crédito (Super Cliente)'];
+  if(!CREDIT_METHODS.includes(sale.paymentMethod)) return '';
+  const insts = sale.installments||[];
+  if(!insts.length) return '';
+  const pending = insts.filter(i=>i.status==='pendente');
+  if(!pending.length) return ` <span class="tag tag-good">Crédito liquidado</span>`;
+  const amount = pending.reduce((a,i)=>a+i.amount,0);
+  const overdue = pending.some(i=>i.dueDate<today());
+  return ` <span class="tag ${overdue?'tag-bad':'tag-warn'}">Em crédito: ${fmt(amount)}${overdue?' (atrasado)':''}</span>`;
+}
 function serviceById(id){ return DB.services.find(x=>x.id===id); }
 function productById(id){ return DB.products.find(x=>x.id===id); }
 const STATUS_LABELS = {agendado:'Agendado',confirmado:'Confirmado',concluido:'Concluído',cancelado:'Cancelado'};
@@ -1838,15 +1853,18 @@ function openRemindersModal(){
   `, `<button class="btn" onclick="closeModal()">Fechar</button>`);
 }
 
+let apptClientId = '';
+let apptClientSearch = '';
 function openAppointmentModal(id){
   const appt = id ? DB.appointments.find(a=>a.id===id) : null;
-  const clientOpts = DB.clients.map(c=>`<option value="${c.id}" ${appt&&appt.clientId===c.id?'selected':''}>${c.name}</option>`).join('');
+  apptClientId = appt ? appt.clientId : '';
+  apptClientSearch = '';
   const serviceOpts = DB.services.map(s=>`<option value="${s.id}" ${appt&&appt.serviceId===s.id?'selected':''}>${s.category} — ${s.name}</option>`).join('');
   const profOpts = DB.professionals.filter(p=>p.active).map(p=>`<option value="${p.id}" ${appt&&appt.professionalId===p.id?'selected':''}>${p.name}</option>`).join('');
   const statusOpts = Object.keys(STATUS_LABELS).map(k=>`<option value="${k}" ${appt&&appt.status===k?'selected':''}>${STATUS_LABELS[k]}</option>`).join('');
 
   openModal(appt?'Editar agendamento':'Novo agendamento', `
-    <div class="field"><label>Cliente</label><select id="f-client">${clientOpts}</select></div>
+    <div class="field"><label>Cliente</label><div id="appt-client-wrap">${renderApptClientPickerHTML()}</div></div>
     <div class="field"><label>Serviço</label><select id="f-service">${serviceOpts}</select></div>
     <div class="field-row cols-2">
       <div class="field"><label>Data</label><input type="date" id="f-date" value="${appt?appt.date:agendaDate}"></div>
@@ -1863,9 +1881,52 @@ function openAppointmentModal(id){
     <button class="btn btn-primary" onclick="saveAppointment(${appt?`'${appt.id}'`:'null'})">Guardar</button>
   `);
 }
+// Pesquisa de cliente no agendamento, pelo nome (substring, sem acentos) — em vez do
+// dropdown nativo que obrigava a fazer scroll por dezenas de clientes para encontrar
+// alguém. Atualiza só a sua própria "caixinha" (#appt-client-wrap / #appt-client-results)
+// em vez de reconstruir o modal inteiro, para nunca apagar o que já foi escrito nos
+// outros campos (data, hora, notas...) a meio do preenchimento.
+function renderApptClientPickerHTML(){
+  const selected = apptClientId ? DB.clients.find(c=>c.id===apptClientId) : null;
+  if(selected){
+    return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;margin-top:4px;background:var(--cream);">
+      <span style="font-size:13px;font-weight:600;">${selected.name}</span>
+      <button type="button" class="btn btn-sm" onclick="clearApptClient()">Trocar</button>
+    </div>`;
+  }
+  const esc = String(apptClientSearch||'').replace(/"/g,'&quot;');
+  return `
+    <div class="search-box" style="width:100%;max-width:none;margin-top:4px;">${ic('search',14)}<input id="appt-client-search-input" value="${esc}" placeholder="Pesquisar cliente pelo nome..." oninput="onApptClientSearchInput(this.value)" autocomplete="off"></div>
+    <div id="appt-client-results">${renderApptClientResultsHTML()}</div>
+  `;
+}
+function renderApptClientResultsHTML(){
+  if(!apptClientSearch) return `<p style="font-size:10.5px;color:var(--ink-soft);margin:6px 0 0;">Escreva para procurar.</p>`;
+  const q = normText(apptClientSearch);
+  const matches = DB.clients.filter(c=>normText(c.name).includes(q)).slice(0,30);
+  return matches.length? `<div style="border:1px solid var(--line);border-top:none;border-radius:0 0 7px 7px;max-height:180px;overflow:auto;">
+    ${matches.map(c=>`<div style="padding:7px 10px;font-size:12.5px;cursor:pointer;border-top:1px solid var(--line);" onmousedown="event.preventDefault();selectApptClient('${c.id}')">${c.name}${c.phone?` · ${c.phone}`:''}</div>`).join('')}
+  </div>` : `<div style="padding:7px 10px;font-size:12px;color:var(--ink-soft);border:1px solid var(--line);border-top:none;">Nenhum cliente encontrado para "${apptClientSearch}".</div>`;
+}
+function onApptClientSearchInput(v){
+  apptClientSearch = v;
+  const results = document.getElementById('appt-client-results');
+  if(results) results.innerHTML = renderApptClientResultsHTML();
+}
+function selectApptClient(id){
+  apptClientId = id; apptClientSearch = '';
+  const wrap = document.getElementById('appt-client-wrap');
+  if(wrap) wrap.innerHTML = renderApptClientPickerHTML();
+}
+function clearApptClient(){
+  apptClientId = ''; apptClientSearch = '';
+  const wrap = document.getElementById('appt-client-wrap');
+  if(wrap) wrap.innerHTML = renderApptClientPickerHTML();
+}
 function saveAppointment(id){
+  if(!apptClientId){ toast('Selecione um cliente.','bad'); return; }
   const data = {
-    clientId: document.getElementById('f-client').value,
+    clientId: apptClientId,
     serviceId: document.getElementById('f-service').value,
     date: document.getElementById('f-date').value,
     time: document.getElementById('f-time').value,
@@ -2820,6 +2881,7 @@ RENDERERS.vendas = function(el){
   const viewTabsHTML = `<div class="pill-tabs">
     <button class="pill-tab ${vendaView==='nova'?'active':''}" onclick="vendaView='nova';navigate('vendas')">Nova Venda</button>
     <button class="pill-tab ${vendaView==='pesquisa'?'active':''}" onclick="vendaView='pesquisa';navigate('vendas')">Pesquisar Venda</button>
+    <button class="btn btn-sm" style="margin-left:auto;" onclick="openVendasCreditoModal()">${ic('coin',13)} Vendas a Crédito</button>
   </div>`;
   if(vendaView==='pesquisa'){
     el.innerHTML = viewTabsHTML + renderVendaSearch();
@@ -2937,7 +2999,7 @@ function renderVendaSearch(){
           <td>${fmtDate(s.date)} ${s.time}</td>
           <td>${s.clientId? clientName(s.clientId) : 'Cliente avulso'}</td>
           <td>${s.docType||'Fatura-Recibo'}</td>
-          <td>${saleMethodLabel(s)}</td>
+          <td>${saleMethodLabel(s)}${saleCreditStatusTag(s)}</td>
           <td><strong>${fmt(s.total)}</strong></td>
           <td style="white-space:nowrap;">
             <button class="btn btn-sm" onclick="reprintSale('${s.id}')">Reimprimir</button>
@@ -4493,7 +4555,7 @@ RENDERERS.contabilidade = function(el){
     <p style="font-size:11px;color:var(--ink-soft);margin-top:18px;">Estes mapas são um apoio de gestão simplificado, gerado automaticamente a partir das vendas, despesas e estoque registados no sistema. Não substituem a contabilidade organizada exigida por lei nem a validação de um contabilista certificado.</p>
   `;
   const body = document.getElementById('contab-body');
-  if(contabTab==='balancete') renderBalancete(body, monthSales, monthExpenses);
+  if(contabTab==='balancete') renderBalancete(body, monthSales, monthExpenses, contabMonth);
   else if(contabTab==='iva') renderIva(body, monthSales, monthExpenses);
   else if(contabTab==='irpc') renderIrpc(body, monthSales, monthExpenses);
   else if(contabTab==='reconciliacao') renderReconciliacao(body);
@@ -4673,7 +4735,11 @@ function deletePettyFund(id){
 function saleItemsSummary(sale){
   return sale.items.map(i=>`${i.qty}x ${i.name}`).join(', ');
 }
-function renderParcelamentos(el){
+// Dados partilhados de vendas a crédito/parceladas/Super Cliente — usados tanto pelo
+// separador "Parcelamentos" (Contabilidade, só admin) como pelo botão "Vendas a Crédito"
+// em Vendas (todos os papéis, já que são as próprias recepcionistas que recebem o
+// dinheiro de uma parcela/crédito no balcão no dia a dia).
+function creditoRows(){
   const rows = [];
   DB.sales.forEach(s=>{
     (s.installments||[]).forEach(inst=>{
@@ -4683,6 +4749,34 @@ function renderParcelamentos(el){
     });
   });
   rows.sort((a,b)=> (a.inst.status===b.inst.status?0:(a.inst.status==='pendente'?-1:1)) || a.inst.dueDate.localeCompare(b.inst.dueDate));
+  return rows;
+}
+function creditoTableHTML(rows, fromVendas){
+  return `
+    <div class="table-wrap">
+      <table><thead><tr><th>Cliente</th><th>Venda Nº</th><th>Itens</th><th>Tipo</th><th>Vencimento</th><th>Valor</th><th>Estado</th><th></th></tr></thead>
+      <tbody>
+        ${rows.map(({sale,inst,isCredit,isFullCredit})=>{
+          const overdue = inst.status==='pendente' && inst.dueDate<today();
+          const tipoLabel = isCredit? `<span class="tag tag-good">Crédito</span>` : (isFullCredit? `<span class="tag tag-neutral">Venda a Crédito</span>` : `Parcela ${inst.n}/${inst.of}`);
+          const phone = sale.clientId ? clientPhone(sale.clientId) : null;
+          const payLabel = isFullCredit ? 'Pagar crédito' : (isCredit ? 'Marcar como liquidado' : 'Pagar parcela');
+          return `<tr>
+            <td>${sale.clientId? clientName(sale.clientId) : 'Cliente avulso'}${phone?`<div style="font-size:10.5px;color:var(--ink-soft);">${phone}</div>`:''}</td>
+            <td>${String(sale.invoice).padStart(5,'0')}</td>
+            <td style="font-size:11.5px;color:var(--ink-soft);">${saleItemsSummary(sale)}</td>
+            <td>${tipoLabel}</td>
+            <td>${fmtDate(inst.dueDate)}${overdue?` <span class="tag tag-bad">Atrasada</span>`:''}</td>
+            <td><strong>${fmt(inst.amount)}</strong></td>
+            <td>${inst.status==='pago'? `<span class="tag tag-good">${isCredit?'Liquidado':'Paga'} ${inst.paidDate?fmtDate(inst.paidDate):''}</span>` : `<span class="tag tag-warn">Pendente</span>`}</td>
+            <td>${inst.status==='pendente'? `<button class="btn btn-sm" onclick="markInstallmentPaid('${sale.id}','${inst.id}',${!!fromVendas})">${payLabel}</button>` : ''}</td>
+          </tr>`;
+        }).join('') || `<tr class="empty-row"><td colspan="8">Sem parcelamentos ou créditos registados.</td></tr>`}
+      </tbody></table>
+    </div>`;
+}
+function renderParcelamentos(el){
+  const rows = creditoRows();
   const pendingTotal = rows.filter(r=>r.inst.status==='pendente').reduce((a,r)=>a+r.inst.amount,0);
   const overdueCount = rows.filter(r=>r.inst.status==='pendente' && r.inst.dueDate<today()).length;
   const creditPending = rows.filter(r=>r.isCredit && r.inst.status==='pendente').reduce((a,r)=>a+r.inst.amount,0);
@@ -4692,38 +4786,36 @@ function renderParcelamentos(el){
       <div class="kpi-card"><div class="label">Em atraso</div><div class="value" style="color:${overdueCount?'var(--bad)':'var(--ink)'}">${overdueCount}</div></div>
       <div class="kpi-card"><div class="label">Saldo em crédito (Super Clientes)</div><div class="value">${fmt(creditPending)}</div></div>
     </div>
-    <div class="table-wrap">
-      <table><thead><tr><th>Cliente</th><th>Venda Nº</th><th>Itens</th><th>Tipo</th><th>Vencimento</th><th>Valor</th><th>Estado</th><th></th></tr></thead>
-      <tbody>
-        ${rows.map(({sale,inst,isCredit,isFullCredit})=>{
-          const overdue = inst.status==='pendente' && inst.dueDate<today();
-          const tipoLabel = isCredit? `<span class="tag tag-good">Crédito</span>` : (isFullCredit? `<span class="tag tag-neutral">Venda a Crédito</span>` : `Parcela ${inst.n}/${inst.of}`);
-          const phone = sale.clientId ? clientPhone(sale.clientId) : null;
-          return `<tr>
-            <td>${sale.clientId? clientName(sale.clientId) : 'Cliente avulso'}${phone?`<div style="font-size:10.5px;color:var(--ink-soft);">${phone}</div>`:''}</td>
-            <td>${String(sale.invoice).padStart(5,'0')}</td>
-            <td style="font-size:11.5px;color:var(--ink-soft);">${saleItemsSummary(sale)}</td>
-            <td>${tipoLabel}</td>
-            <td>${fmtDate(inst.dueDate)}${overdue?` <span class="tag tag-bad">Atrasada</span>`:''}</td>
-            <td><strong>${fmt(inst.amount)}</strong></td>
-            <td>${inst.status==='pago'? `<span class="tag tag-good">${isCredit?'Liquidado':'Paga'} ${inst.paidDate?fmtDate(inst.paidDate):''}</span>` : `<span class="tag tag-warn">Pendente</span>`}</td>
-            <td>${inst.status==='pendente'? `<button class="btn btn-sm" onclick="markInstallmentPaid('${sale.id}','${inst.id}')">${isCredit?'Marcar como liquidado':'Marcar como paga'}</button>` : ''}</td>
-          </tr>`;
-        }).join('') || `<tr class="empty-row"><td colspan="8">Sem parcelamentos ou créditos registados.</td></tr>`}
-      </tbody></table>
-    </div>
+    ${creditoTableHTML(rows, false)}
   `;
 }
-function markInstallmentPaid(saleId, instId){
+// Painel "Vendas a Crédito" acessível a partir de Vendas, para todos os papéis —
+// mostra exatamente os mesmos dados do separador de Contabilidade, mas num modal
+// aberto no balcão, sem exigir acesso de Administrador.
+function openVendasCreditoModal(){
+  const rows = creditoRows();
+  const pending = rows.filter(r=>r.inst.status==='pendente');
+  const pendingTotal = pending.reduce((a,r)=>a+r.inst.amount,0);
+  const overdueCount = pending.filter(r=>r.inst.dueDate<today()).length;
+  openModal('Vendas a Crédito', `
+    <p style="font-size:12px;color:var(--ink-soft);margin-top:0;">Parcelas em falta, vendas a crédito e saldos de Super Cliente ainda por receber.</p>
+    <div class="grid-kpi" style="margin-bottom:12px;">
+      <div class="kpi-card"><div class="label">Total pendente</div><div class="value">${fmt(pendingTotal)}</div></div>
+      <div class="kpi-card"><div class="label">Em atraso</div><div class="value" style="color:${overdueCount?'var(--bad)':'var(--ink)'}">${overdueCount}</div></div>
+    </div>
+    ${creditoTableHTML(rows, true)}
+  `, `<button class="btn" onclick="closeModal()">Fechar</button>`, true);
+}
+function markInstallmentPaid(saleId, instId, fromVendas){
   const sale = DB.sales.find(s=>s.id===saleId);
   const inst = sale && sale.installments.find(i=>i.id===instId);
   if(!inst) return;
   openModal('Registar recebimento', `
     <p style="font-size:12.5px;color:var(--ink-soft);margin-top:0;">${sale.clientId?clientName(sale.clientId):'Cliente avulso'} — venda Nº ${String(sale.invoice).padStart(5,'0')}: <strong>${fmt(inst.amount)}</strong></p>
     <div class="field"><label>Método de recebimento</label><select id="ip-method">${IMMEDIATE_METHODS.map(m=>`<option>${m}</option>`).join('')}</select></div>
-  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="confirmInstallmentPaid('${saleId}','${instId}')">Confirmar recebimento</button>`);
+  `, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="confirmInstallmentPaid('${saleId}','${instId}',${!!fromVendas})">Confirmar recebimento</button>`);
 }
-function confirmInstallmentPaid(saleId, instId){
+function confirmInstallmentPaid(saleId, instId, fromVendas){
   const sale = DB.sales.find(s=>s.id===saleId);
   const inst = sale && sale.installments.find(i=>i.id===instId);
   if(!inst) return;
@@ -4740,19 +4832,73 @@ function confirmInstallmentPaid(saleId, instId){
       : `Cumprimento da fatura Nº ${invoiceNo} — parcela ${inst.n}/${inst.of} (${saleItemsSummary(sale)})`);
   DB.cashMovements.push({id:uid(), date:today(), time:nowTime(), type:'sinal', method, amount:inst.amount, cashSessionId: openSession?openSession.id:null, relatedOrderId:null, relatedClientId:sale.clientId||null, description:desc, createdBy:session?session.name:''});
   save(); closeModal();
-  toast(openSession? 'Parcela marcada como paga — refletida no caixa de hoje.' : 'Parcela marcada como paga (não há caixa aberto, por isso não entrou em nenhuma sessão).');
-  navigate('contabilidade');
+  toast(openSession? 'Pagamento registado — refletido no caixa de hoje.' : 'Pagamento registado (não há caixa aberto, por isso não entrou em nenhuma sessão).');
+  printInstallmentReceipt(saleId, instId);
+  if(fromVendas){ openVendasCreditoModal(); } else { navigate('contabilidade'); }
+}
+// Recibo complementar emitido ao liquidar uma parcela ou uma venda a crédito — nunca
+// substitui a fatura/recibo original (mantém sempre a referência ao Nº original), só
+// comprova o recebimento de hoje. Numa venda a crédito completa (uma só parcela, o
+// valor todo), funciona como o "recibo pago" que confirma a venda agora quitada.
+function printInstallmentReceipt(saleId, instId){
+  const sale = DB.sales.find(s=>s.id===saleId);
+  const inst = sale && (sale.installments||[]).find(i=>i.id===instId);
+  if(!sale||!inst) return;
+  const invoiceNo = String(sale.invoice).padStart(5,'0');
+  const isFullCredit = sale.paymentMethod==='Venda a Crédito';
+  const paidInstallments = (sale.installments||[]).filter(i=>i.status==='pago');
+  const totalPago = paidInstallments.reduce((a,i)=>a+i.amount,0);
+  const totalPendente = (sale.installments||[]).filter(i=>i.status==='pendente').reduce((a,i)=>a+i.amount,0);
+  const title = isFullCredit ? 'RECIBO — CRÉDITO LIQUIDADO (PAGO)' : 'RECIBO DE PARCELA — ADENDA AO RECIBO ORIGINAL';
+  const body = `
+    <p style="font-size:11px;"><strong>Referente à fatura/recibo original:</strong> Nº ${invoiceNo}, de ${fmtDate(sale.date)}</p>
+    <p style="font-size:11px;"><strong>Cliente:</strong> ${sale.clientId? clientName(sale.clientId) : 'Cliente avulso'}</p>
+    <table style="width:100%;font-size:11px;margin-top:8px;">
+      ${isFullCredit? `
+        <tr><td><strong>Valor pago agora (venda a crédito liquidada)</strong></td><td style="text-align:right;"><strong>${fmt(inst.amount)}</strong></td></tr>
+        <tr><td>Data do pagamento</td><td style="text-align:right;">${fmtDate(inst.paidDate)}</td></tr>
+      ` : `
+        <tr><td>Parcela</td><td style="text-align:right;">${inst.n} de ${inst.of}</td></tr>
+        <tr><td><strong>Valor pago agora</strong></td><td style="text-align:right;"><strong>${fmt(inst.amount)}</strong></td></tr>
+        <tr><td>Data do pagamento</td><td style="text-align:right;">${fmtDate(inst.paidDate)}</td></tr>
+        <tr><td>Total já pago (acumulado)</td><td style="text-align:right;">${fmt(totalPago)}</td></tr>
+        <tr><td>Saldo ainda em aberto</td><td style="text-align:right;">${fmt(totalPendente)}</td></tr>
+      `}
+    </table>
+    <p style="font-size:10.5px;margin-top:14px;color:#555;">${isFullCredit? 'Esta venda, inicialmente emitida a crédito, está agora totalmente paga.' : 'Este documento é uma adenda ao recibo/fatura original acima referido — não substitui nem anula o original.'}</p>
+  `;
+  const win = window.open('', '_blank');
+  if(!win){ toast('O navegador bloqueou a janela de impressão.','bad'); return; }
+  win.document.write(`<html><head><title>${title}</title></head><body style="font-family:sans-serif;padding:10px;">${printDocHeader(title, 'Fatura Nº '+invoiceNo)}${body}${printDocFooter()}</body></html>`);
+  win.document.close(); win.focus(); win.print();
 }
 
-function computeBalancete(monthSales, monthExpenses){
+function computeBalancete(monthSales, monthExpenses, monthStr){
   const receitaServicos = monthSales.reduce((a,s)=>a+s.items.filter(i=>i.type==='service').reduce((x,i)=>x+i.price*i.qty,0),0);
   const receitaProdutos = monthSales.reduce((a,s)=>a+s.items.filter(i=>i.type==='product').reduce((x,i)=>x+i.price*i.qty,0),0);
   const descontos = monthSales.reduce((a,s)=>a+s.discount,0);
   const cmv = monthSales.reduce((a,s)=>a+s.items.filter(i=>i.type==='product').reduce((x,i)=>{ const p=productById(i.refId); return x+(p?p.cost:0)*i.qty; },0),0);
   const comissoes = monthSales.reduce((a,s)=>{ if(!s.professionalId) return a; const prof=DB.professionals.find(p=>p.id===s.professionalId); return a+(prof? s.total*prof.commissionRate/100 : 0); },0);
   const despesasGerais = monthExpenses.reduce((a,e)=>a+e.amount,0);
-  const disponibilidades = {}; PAY_METHODS.forEach(m=>disponibilidades[m]=0);
-  monthSales.forEach(s=> salePayments(s).forEach(p=>{ disponibilidades[p.method] = (disponibilidades[p.method]||0) + p.amount; }));
+  // "Disponibilidades recebidas" tem de mostrar dinheiro REALMENTE recebido no mês, por
+  // meio de pagamento real — nunca o valor pleno de uma venda a crédito/parcelada, que
+  // ainda não entrou em caixa nenhum. Antes, este bloco somava ingenuamente TODOS os
+  // "métodos" de DB.sales (incluindo os métodos-placeholder 'Pagamento Parcelado',
+  // 'Venda a Crédito' e 'Crédito (Super Cliente)', que não são formas de caixa reais),
+  // o que inflava esta tabela com dinheiro só prometido, não cobrado. Também nunca olhava
+  // para os pagamentos reais de parcelas/créditos feitos depois (DB.cashMovements tipo
+  // 'sinal'), pelo que esse dinheiro, quando finalmente recebido, nunca aparecia aqui.
+  // Reutiliza a mesma lógica já correta de monthMovementByMethod() (usada na Reconciliação)
+  // para apurar, por meio de pagamento real, exatamente o que entrou neste mês.
+  const mv = monthMovementByMethod(monthStr);
+  const disponibilidades = {};
+  CASH_FORMS.forEach(f=>{
+    const aliasMethod = Object.keys(CASH_FORM_ALIASES).find(k=>CASH_FORM_ALIASES[k]===f);
+    const salesForChannel = (mv.byMethodSales[f]||0) + (aliasMethod ? (mv.byMethodSales[aliasMethod]||0) : 0);
+    disponibilidades[f] = salesForChannel + (mv.byMethodDeposits[f]||0);
+  });
+  const creditoPendente = monthSales.filter(s=>['Pagamento Parcelado','Venda a Crédito','Crédito (Super Cliente)'].includes(s.paymentMethod))
+    .reduce((a,s)=>a+(s.installments||[]).filter(i=>i.status==='pendente').reduce((x,i)=>x+i.amount,0),0);
   const valorInventario = DB.products.reduce((a,p)=>a+p.cost*p.stock,0);
   const debitos = [
     ['Custo das Mercadorias Vendidas (CMV)', cmv],
@@ -4766,10 +4912,10 @@ function computeBalancete(monthSales, monthExpenses){
   ];
   const totalDeb = debitos.reduce((a,[,v])=>a+v,0);
   const totalCred = creditos.reduce((a,[,v])=>a+v,0);
-  return {debitos, creditos, totalDeb, totalCred, resultado: totalCred-totalDeb, disponibilidades, valorInventario};
+  return {debitos, creditos, totalDeb, totalCred, resultado: totalCred-totalDeb, disponibilidades, creditoPendente, valorInventario};
 }
-function renderBalancete(el, monthSales, monthExpenses){
-  const d = computeBalancete(monthSales, monthExpenses);
+function renderBalancete(el, monthSales, monthExpenses, monthStr){
+  const d = computeBalancete(monthSales, monthExpenses, monthStr);
   el.innerHTML = `
     <div class="section-head"><div></div><div class="actions"><button class="btn" onclick="printContabilidade()">${ic('box',13)} Imprimir</button></div></div>
     <div class="grid-kpi">
@@ -4790,8 +4936,9 @@ function renderBalancete(el, monthSales, monthExpenses){
       </div>
     </div>
     <div class="panel">
-      <h3 style="margin-top:0;font-size:14px;">Disponibilidades recebidas no mês (por meio de pagamento)</h3>
-      ${PAY_METHODS.map(m=>`<div style="display:flex;justify-content:space-between;font-size:12.5px;padding:6px 0;border-bottom:1px solid var(--line);"><span>${m}</span><strong>${fmt(d.disponibilidades[m]||0)}</strong></div>`).join('')}
+      <h3 style="margin-top:0;font-size:14px;">Disponibilidades recebidas no mês (dinheiro efetivamente recebido, por meio de pagamento)</h3>
+      ${CASH_FORMS.map(m=>`<div style="display:flex;justify-content:space-between;font-size:12.5px;padding:6px 0;border-bottom:1px solid var(--line);"><span>${m}</span><strong>${fmt(d.disponibilidades[m]||0)}</strong></div>`).join('')}
+      ${d.creditoPendente? `<p style="font-size:10.5px;color:var(--ink-soft);margin:10px 0 0;">+ ${fmt(d.creditoPendente)} em vendas a crédito/parceladas deste mês, ainda por receber — não contado como dinheiro recebido (ver "Vendas a Crédito" em Vendas).</p>`:''}
     </div>
     <div class="panel">
       <h3 style="margin-top:0;font-size:14px;">Existências (valor de inventário ao custo, posição atual)</h3>
@@ -5769,7 +5916,7 @@ function printContabilidade(){
   const monthExpenses = DB.expenses.filter(e=>e.date.slice(0,7)===contabMonth);
   let body = '';
   if(contabTab==='balancete'){
-    const d = computeBalancete(monthSales, monthExpenses);
+    const d = computeBalancete(monthSales, monthExpenses, contabMonth);
     body = printDocHeader('Balancete Simplificado', monthLabel(contabMonth)) + `
       <div style="max-width:420px;margin:0 auto;font-size:12px;">
         <div style="font-weight:700;margin:10px 0 4px;">Débitos</div>
@@ -5779,8 +5926,9 @@ function printContabilidade(){
         ${d.creditos.map(([k,v])=>`<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px dashed #ccc;"><span>${k}</span><span>${fmt(v)}</span></div>`).join('')}
         <div style="display:flex;justify-content:space-between;font-weight:700;padding:5px 0;"><span>Total créditos</span><span>${fmt(d.totalCred)}</span></div>
         <div style="display:flex;justify-content:space-between;font-weight:700;font-size:14px;margin-top:10px;border-top:1px solid #333;padding-top:6px;"><span>Resultado do mês</span><span>${fmt(d.resultado)}</span></div>
-        <div style="font-weight:700;margin:14px 0 4px;">Disponibilidades por meio de pagamento</div>
-        ${PAY_METHODS.map(m=>`<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px dashed #ccc;"><span>${m}</span><span>${fmt(d.disponibilidades[m]||0)}</span></div>`).join('')}
+        <div style="font-weight:700;margin:14px 0 4px;">Disponibilidades recebidas (dinheiro efetivo, por meio de pagamento)</div>
+        ${CASH_FORMS.map(m=>`<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px dashed #ccc;"><span>${m}</span><span>${fmt(d.disponibilidades[m]||0)}</span></div>`).join('')}
+        ${d.creditoPendente? `<div style="font-size:10.5px;color:#555;margin-top:4px;">+ ${fmt(d.creditoPendente)} em vendas a crédito/parceladas ainda por receber (não incluído acima)</div>`:''}
         <div style="display:flex;justify-content:space-between;font-weight:700;margin-top:10px;"><span>Existências (custo, posição atual)</span><span>${fmt(d.valorInventario)}</span></div>
       </div>`;
   } else if(contabTab==='iva'){

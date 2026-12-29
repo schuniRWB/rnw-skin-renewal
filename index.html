@@ -1563,6 +1563,46 @@ function saleCreditStatusTag(sale){
   const overdue = pending.some(i=>i.dueDate<today());
   return ` <span class="tag ${overdue?'tag-bad':'tag-warn'}">Em crédito: ${fmt(amount)}${overdue?' (atrasado)':''}</span>`;
 }
+// Versão em texto simples de saleCreditStatusTag, para células de Excel (sem HTML).
+function saleCreditStatusPlain(sale){
+  const CREDIT_METHODS = ['Pagamento Parcelado','Venda a Crédito','Crédito (Super Cliente)'];
+  if(!CREDIT_METHODS.includes(sale.paymentMethod)) return '';
+  const insts = sale.installments||[];
+  if(!insts.length) return '';
+  const pending = insts.filter(i=>i.status==='pendente');
+  if(!pending.length) return 'Crédito liquidado';
+  const amount = pending.reduce((a,i)=>a+i.amount,0);
+  const overdue = pending.some(i=>i.dueDate<today());
+  return 'Em crédito: '+fmt(amount)+(overdue?' (atrasado)':'');
+}
+// Admin-only: exporta para Excel, uma linha por item vendido (granularidade ideal para
+// uma Tabela Dinâmica no Excel). Sem argumentos: lê o resultado da última pesquisa feita
+// em Vendas → Pesquisar (vendaSearchResultsCache), para exportar exatamente o que está à vista.
+function exportVendasExcel(){
+  if(!isAdmin()){ toast('Apenas o Administrador pode exportar.','bad'); return; }
+  if(typeof XLSX === 'undefined'){ toast('Não foi possível carregar a ferramenta de Excel — verifique a ligação à internet e tente novamente.','bad'); return; }
+  const sales = vendaSearchResultsCache||[];
+  const wb = XLSX.utils.book_new();
+  const rows = [];
+  sales.forEach(s=>{
+    const clientLabel = s.clientId? clientName(s.clientId) : 'Cliente avulso';
+    const profName = s.professionalId? ((DB.professionals.find(p=>p.id===s.professionalId)||{}).name||'') : '';
+    const payLabel = (s.payments||[]).map(p=>`${p.method}: ${p.amount}`).join('; ') || s.paymentMethod;
+    (s.items||[]).forEach(it=>{
+      rows.push({
+        Fatura: String(s.invoice).padStart(5,'0'), Data: s.date, Hora: s.time, Cliente: clientLabel,
+        Item: it.name, Tipo: it.type==='product'?'Produto':'Serviço', Categoria: it.category||'',
+        Quantidade: it.qty, 'Preço unitário': it.price, 'Total do item': it.price*it.qty,
+        'Total da venda': s.total, Profissional: profName, Pagamento: payLabel,
+        'Estado do crédito': saleCreditStatusPlain(s),
+      });
+    });
+  });
+  const ws = XLSX.utils.json_to_sheet(rows.length? rows : [{}]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Vendas (detalhe)');
+  XLSX.writeFile(wb, 'rnw-vendas-'+today()+'.xlsx');
+  toast('Vendas exportadas para Excel.');
+}
 function serviceById(id){ return DB.services.find(x=>x.id===id); }
 function productById(id){ return DB.products.find(x=>x.id===id); }
 const STATUS_LABELS = {agendado:'Agendado',confirmado:'Confirmado',concluido:'Concluído',cancelado:'Cancelado'};
@@ -1727,7 +1767,10 @@ function agendaRangeAppointments(){
   const ym = agendaDate.slice(0,7);
   return DB.appointments.filter(a=>a.date.slice(0,7)===ym);
 }
-RENDERERS.agenda = function(el){
+// Reaproveitada pelo renderer da Agenda e pela exportação para Excel, para que o
+// ficheiro exportado corresponda sempre exatamente ao que está a ser mostrado no ecrã
+// (mesmo período/filtro/pesquisa).
+function agendaFilteredAppointments(){
   let appts = agendaRangeAppointments();
   if(agendaFilterProf!=='Todos') appts = appts.filter(a=>a.professionalId===agendaFilterProf);
   if(agendaFilterStatus!=='Todos') appts = appts.filter(a=>a.status===agendaFilterStatus);
@@ -1735,7 +1778,34 @@ RENDERERS.agenda = function(el){
     const q = normText(agendaSearch);
     appts = appts.filter(a=>{ const s=serviceById(a.serviceId); return normText(clientName(a.clientId)).includes(q) || (s&&normText(s.name).includes(q)); });
   }
-  appts = [...appts].sort((a,b)=> (a.date+a.time).localeCompare(b.date+b.time));
+  return [...appts].sort((a,b)=> (a.date+a.time).localeCompare(b.date+b.time));
+}
+// Admin-only: exporta exatamente os agendamentos atualmente filtrados (período/estado/profissional/pesquisa).
+function exportAgendamentosExcel(){
+  if(!isAdmin()){ toast('Apenas o Administrador pode exportar.','bad'); return; }
+  if(typeof XLSX === 'undefined'){ toast('Não foi possível carregar a ferramenta de Excel — verifique a ligação à internet e tente novamente.','bad'); return; }
+  const appts = agendaFilteredAppointments();
+  const rows = appts.map(a=>{
+    const s = serviceById(a.serviceId);
+    const prof = a.professionalId? ((DB.professionals.find(p=>p.id===a.professionalId)||{}).name||'') : '';
+    const valor = appointmentValor(a);
+    const adv = appointmentAdvance(a);
+    const sinal = adv? adv.valorPago : 0;
+    return {
+      'Nº': agendamentoNumFmt(a.numero), Cliente: a.clientId? clientName(a.clientId) : '',
+      Contacto: a.clientId? (clientPhone(a.clientId)||'') : '', Serviço: s? s.name : '',
+      Profissional: prof, Data: a.date, Hora: a.time, Valor: valor, Sinal: sinal,
+      Saldo: Math.max(0, valor-sinal), Estado: STATUS_LABELS[a.status]||a.status, Notas: a.notes||'',
+    };
+  });
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet(rows.length? rows : [{}]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Agendamentos');
+  XLSX.writeFile(wb, 'rnw-agendamentos-'+today()+'.xlsx');
+  toast('Agendamentos exportados para Excel.');
+}
+RENDERERS.agenda = function(el){
+  const appts = agendaFilteredAppointments();
   const comSinal = appts.filter(a=>appointmentAdvance(a)).length;
   const pendConfirm = appts.filter(a=>a.status==='agendado').length;
   el.innerHTML = `
@@ -1754,6 +1824,7 @@ RENDERERS.agenda = function(el){
       <div class="actions">
         <button class="btn" onclick="openRemindersModal()">${ic('bell',14)} Lembretes de amanhã${(()=>{ const n=DB.appointments.filter(a=>a.date===addDays(today(),1) && a.status!=='cancelado').length; return n? ' ('+n+')' : ''; })()}</button>
         <button class="btn" onclick="openAdvancePaymentModal()">${ic('coin',14)} Registar sinal</button>
+        ${isAdmin()?`<button class="btn" onclick="exportAgendamentosExcel()">${ic('box',14)} Exportar Excel</button>`:''}
         <button class="btn btn-bronze" onclick="openAppointmentModal()">${ic('plus',14)} Novo agendamento</button>
       </div>
     </div>
@@ -2446,15 +2517,41 @@ function deleteCategory(name){
    ========================================================================= */
 let produtoCat = 'Todos';
 let produtoSearch = '';
+// Reaproveitada pelo renderer de Produtos e pela exportação para Excel, para exportar
+// exatamente a categoria/pesquisa que está a ser vista no ecrã.
+function produtosFilteredList(){
+  const q = (produtoSearch||'').trim().toLowerCase();
+  return DB.products.filter(p=> (produtoCat==='Todos' || p.category===produtoCat) && (!q || p.name.toLowerCase().includes(q)) ).sort((a,b)=>a.name.localeCompare(b.name,'pt'));
+}
+// Admin-only: exporta a lista de produtos atualmente filtrada (categoria/pesquisa).
+function exportProdutosExcel(){
+  if(!isAdmin()){ toast('Apenas o Administrador pode exportar.','bad'); return; }
+  if(typeof XLSX === 'undefined'){ toast('Não foi possível carregar a ferramenta de Excel — verifique a ligação à internet e tente novamente.','bad'); return; }
+  const list = produtosFilteredList();
+  const rows = list.map(p=>{
+    const sup = DB.suppliers.find(s=>s.id===p.supplierId);
+    return {
+      Nome: p.name, Categoria: p.category, 'Código de barras': p.barcode||'',
+      Fornecedor: sup? sup.name : '', 'Preço de venda': p.price, Custo: p.cost,
+      Margem: p.price-p.cost, Stock: p.stock, 'Stock mínimo': p.minStock, Unidade: p.unit,
+      'Valor em stock (custo)': p.cost*p.stock, Validade: p.expiryDate||'',
+    };
+  });
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet(rows.length? rows : [{}]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Produtos');
+  XLSX.writeFile(wb, 'rnw-produtos-'+today()+'.xlsx');
+  toast('Produtos exportados para Excel.');
+}
 RENDERERS.produtos = function(el){
   const cats = ['Todos', ...PRODUCT_CATS];
   const q = (produtoSearch||'').trim().toLowerCase();
-  const list = DB.products.filter(p=> (produtoCat==='Todos' || p.category===produtoCat) && (!q || p.name.toLowerCase().includes(q)) ).sort((a,b)=>a.name.localeCompare(b.name,'pt'));
+  const list = produtosFilteredList();
   el.innerHTML = `
     <div class="pill-tabs">${cats.map(c=>`<button class="pill-tab ${c===produtoCat?'active':''}" onclick="produtoCat='${c}';navigate('produtos')">${c}</button>`).join('')}</div>
     <div class="section-head">
       ${searchBoxHTML('produto-search-input', produtoSearch, 'Pesquisar produto pelo nome...', 'produtoSearch', 'produtos')}
-      <div class="actions">${isAdmin()?`<button class="btn" onclick="navigate('precosmassa')">${ic('coin',14)} Editar preços em massa</button>`:''}<button class="btn btn-bronze" onclick="openProductModal()">${ic('plus',14)} Novo produto</button></div>
+      <div class="actions">${isAdmin()?`<button class="btn" onclick="navigate('precosmassa')">${ic('coin',14)} Editar preços em massa</button>`:''}${isAdmin()?`<button class="btn" onclick="exportProdutosExcel()">${ic('box',14)} Exportar Excel</button>`:''}<button class="btn btn-bronze" onclick="openProductModal()">${ic('plus',14)} Novo produto</button></div>
     </div>
     <div class="table-wrap">
       <table><thead><tr><th></th><th>Produto</th><th>Cód. barras</th><th>Categoria</th><th>Fornecedor</th><th>Preço venda</th><th>Custo</th><th>Stock</th><th>Validade</th><th></th></tr></thead>
@@ -2874,6 +2971,7 @@ let posSearch = '';
 let vendaView = 'nova';
 let vendaSearchQuery = '';
 let vendaSearchAll = false;
+let vendaSearchResultsCache = [];
 let checkoutDepositContext = null; // {orderId, depositApplied, depositMethod} — set by convertOrderToSale
 let checkoutAdvanceContext = null; // {advanceId, depositApplied, depositMethod, description} — Pagamento Adiantado aplicado a esta venda
 const IMMEDIATE_METHODS = ['Numerário','M-Pesa','E-Mola','Cartão POS','Transferência'];
@@ -2977,6 +3075,7 @@ function renderVendaSearch(){
     }).sort((a,b)=>(b.date+b.time).localeCompare(a.date+a.time));
   }
   const showTable = showAll || !!q;
+  vendaSearchResultsCache = results; // para o botão "Exportar Excel" exportar exatamente o que está à vista
   return `
     <div class="panel" style="margin-bottom:16px;">
       <div class="field" style="margin-bottom:0;">
@@ -2986,6 +3085,7 @@ function renderVendaSearch(){
           <button class="btn btn-primary" onclick="vendaSearchAll=false;navigate('vendas')">${ic('tag',13)} Pesquisar</button>
           <button class="btn" onclick="vendaSearchAll=true;vendaSearchQuery='';navigate('vendas')">Ver todas as vendas</button>
           ${(vendaSearchQuery||vendaSearchAll)? `<button class="btn" onclick="vendaSearchQuery='';vendaSearchAll=false;navigate('vendas')">Limpar</button>`:''}
+          ${showTable && isAdmin()? `<button class="btn" onclick="exportVendasExcel()">${ic('box',13)} Exportar Excel</button>`:''}
         </div>
       </div>
     </div>
@@ -3990,6 +4090,7 @@ RENDERERS.relatorios = function(el){
     <div class="pill-tabs">
       ${[7,30,90].map(r=>`<button class="pill-tab ${reportRange===r?'active':''}" onclick="reportRange=${r};navigate('relatorios')">${r} dias</button>`).join('')}
       <button class="btn btn-sm" style="margin-left:auto;" onclick="printRelatorio()">${ic('box',13)} Imprimir relatório</button>
+      <button class="btn btn-sm" onclick="exportRelatorioDinamicoExcel()">${ic('box',13)} Relatório Dinâmico (Excel)</button>
       <button class="btn btn-sm" onclick="exportBackup()">${ic('box',13)} Exportar dados (JSON)</button>
     </div>
     <div class="grid-kpi">
@@ -5267,6 +5368,77 @@ function exportRelatorioPeriodoExcel(){
   sales.forEach(s=>{ const name = s.professionalId? ((DB.professionals.find(p=>p.id===s.professionalId)||{}).name||'—') : 'Sem profissional'; byProfX[name]=byProfX[name]||{Profissional:name,'Nº de vendas':0,Total:0}; byProfX[name]['Nº de vendas']+=1; byProfX[name].Total+=s.total; });
   addSheet('Vendas por profissional', Object.values(byProfX).sort((a,b)=>b.Total-a.Total));
   XLSX.writeFile(wb, 'rnw-relatorio-'+relDivFrom+'-a-'+relDivTo+'.xlsx');
+}
+// Admin-only. "Relatório Dinâmico": exporta TODOS os dados (todo o histórico, não só um
+// período) numa única pasta Excel, com uma folha de detalhe por linha de item vendido —
+// a granularidade correta para o utilizador construir no Excel uma Tabela Dinâmica e um
+// Gráfico Dinâmico reais (Inserir → Tabela Dinâmica). A ferramenta de Excel gratuita usada
+// nesta aplicação (SheetJS Community) não consegue gravar objetos nativos de Tabela/Gráfico
+// Dinâmico no ficheiro — isso só existe na versão paga (SheetJS Pro) — por isso este export
+// entrega os dados já limpos e prontos, mais folhas de Resumo já calculadas, e uma folha de
+// Instruções a explicar como criar a Tabela/Gráfico Dinâmico em poucos cliques no Excel.
+function exportRelatorioDinamicoExcel(){
+  if(!isAdmin()){ toast('Apenas o Administrador pode exportar.','bad'); return; }
+  if(typeof XLSX === 'undefined'){ toast('Não foi possível carregar a ferramenta de Excel — verifique a ligação à internet e tente novamente.','bad'); return; }
+  const wb = XLSX.utils.book_new();
+  const addSheet = (name, rows) => {
+    const ws = XLSX.utils.json_to_sheet(rows.length? rows : [{}]);
+    XLSX.utils.book_append_sheet(wb, ws, name.slice(0,31));
+  };
+
+  // Vendas (detalhe) — uma linha por item vendido: a base ideal para uma Tabela Dinâmica.
+  const vendaRows = [];
+  DB.sales.forEach(s=>{
+    const clientLabel = s.clientId? clientName(s.clientId) : 'Cliente avulso';
+    const prof = s.professionalId? ((DB.professionals.find(p=>p.id===s.professionalId)||{}).name||'') : '';
+    const payLabel = (s.payments||[]).map(p=>`${p.method}: ${p.amount}`).join('; ') || s.paymentMethod;
+    (s.items||[]).forEach(it=>{
+      vendaRows.push({
+        Fatura: String(s.invoice).padStart(5,'0'), Data: s.date, Ano: Number(s.date.slice(0,4)), Mês: Number(s.date.slice(5,7)),
+        Cliente: clientLabel, Item: it.name, Tipo: it.type==='product'?'Produto':'Serviço', Categoria: it.category||'',
+        Quantidade: it.qty, 'Preço unitário': it.price, 'Total do item': it.price*it.qty,
+        Profissional: prof, Pagamento: payLabel, 'Estado do crédito': saleCreditStatusPlain(s),
+      });
+    });
+  });
+  addSheet('Vendas (detalhe)', vendaRows);
+
+  // Produtos — catálogo completo.
+  addSheet('Produtos', DB.products.map(p=>{
+    const sup = DB.suppliers.find(x=>x.id===p.supplierId);
+    return { Nome: p.name, Categoria: p.category, Fornecedor: sup?sup.name:'', 'Preço de venda': p.price, Custo: p.cost, Margem: p.price-p.cost, Stock: p.stock, 'Stock mínimo': p.minStock, 'Valor em stock (custo)': p.cost*p.stock };
+  }));
+
+  // Agendamentos — todo o histórico.
+  addSheet('Agendamentos', DB.appointments.map(a=>{
+    const s = serviceById(a.serviceId);
+    const prof = a.professionalId? ((DB.professionals.find(p=>p.id===a.professionalId)||{}).name||'') : '';
+    const valor = appointmentValor(a); const adv = appointmentAdvance(a); const sinal = adv?adv.valorPago:0;
+    return { 'Nº': agendamentoNumFmt(a.numero), Cliente: a.clientId?clientName(a.clientId):'', Serviço: s?s.name:'', Profissional: prof, Data: a.date, Hora: a.time, Ano: Number(a.date.slice(0,4)), Mês: Number(a.date.slice(5,7)), Valor: valor, Sinal: sinal, Saldo: Math.max(0,valor-sinal), Estado: STATUS_LABELS[a.status]||a.status };
+  }));
+
+  // Resumos pré-calculados — já prontos a ler, sem precisar de montar a Tabela Dinâmica.
+  const byMonth = {};
+  DB.sales.forEach(s=>{ const k=s.date.slice(0,7); byMonth[k]=byMonth[k]||{Mês:k, 'Total vendido':0, 'Nº de vendas':0}; byMonth[k]['Total vendido']+=s.total; byMonth[k]['Nº de vendas']+=1; });
+  addSheet('Resumo por mês', Object.values(byMonth).sort((a,b)=>a.Mês.localeCompare(b.Mês)));
+  const byItem = {};
+  DB.sales.forEach(s=>s.items.forEach(it=>{ const k=it.type+'|'+it.name; byItem[k]=byItem[k]||{Item:it.name, Tipo: it.type==='product'?'Produto':'Serviço', Quantidade:0, 'Total vendido':0}; byItem[k].Quantidade+=it.qty; byItem[k]['Total vendido']+=it.price*it.qty; }));
+  addSheet('Resumo por item', Object.values(byItem).sort((a,b)=>b['Total vendido']-a['Total vendido']));
+  const byProf = {};
+  DB.sales.forEach(s=>{ const name = s.professionalId? ((DB.professionals.find(p=>p.id===s.professionalId)||{}).name||'—') : 'Sem profissional'; byProf[name]=byProf[name]||{Profissional:name,'Nº de vendas':0,'Total vendido':0}; byProf[name]['Nº de vendas']+=1; byProf[name]['Total vendido']+=s.total; });
+  addSheet('Resumo por profissional', Object.values(byProf).sort((a,b)=>b['Total vendido']-a['Total vendido']));
+
+  // Instruções — como transformar os dados numa Tabela/Gráfico Dinâmico real no Excel.
+  addSheet('Instruções', [
+    {Passo:1, Instrução:'Abra a folha "Vendas (detalhe)" (ou "Agendamentos").'},
+    {Passo:2, Instrução:'Clique em qualquer célula com dados e vá a Inserir → Tabela Dinâmica → OK.'},
+    {Passo:3, Instrução:'Arraste "Mês" ou "Item" para a área Linhas, e "Total do item" para a área Valores — a tabela calcula-se sozinha.'},
+    {Passo:4, Instrução:'Para um gráfico que acompanha a tabela, clique dentro da Tabela Dinâmica e vá a Inserir → Gráfico Dinâmico.'},
+    {Passo:5, Instrução:'Da próxima vez que exportar este relatório, repita estes passos no novo ficheiro (ou copie a Tabela/Gráfico Dinâmico para o ficheiro novo e aponte-os para a folha "Vendas (detalhe)" dele).'},
+  ]);
+
+  XLSX.writeFile(wb, 'rnw-relatorio-dinamico-'+today()+'.xlsx');
+  toast('Relatório dinâmico exportado — veja a folha "Instruções" para criar a Tabela/Gráfico Dinâmico no Excel.');
 }
 
 /* =========================================================================
